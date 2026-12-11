@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.adbguard.companion.data.AuditEntry
+import com.adbguard.companion.data.Backend
 import com.adbguard.companion.data.CheckItem
 import com.adbguard.companion.data.EnvironmentChecker
 import com.adbguard.companion.data.GuardFolder
@@ -13,6 +14,7 @@ import com.adbguard.companion.data.GuardParsers
 import com.adbguard.companion.data.GuardPrefs
 import com.adbguard.companion.data.PendingRequest
 import com.adbguard.companion.data.PolicyIssue
+import com.adbguard.companion.data.RootCheck
 import com.adbguard.companion.service.GuardNotifications
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +47,9 @@ data class UiState(
     val deployLog: List<String> = emptyList(),
     val portResult: String? = null,
     val watchEnabled: Boolean = false,
+    val backend: Backend = Backend.ADB,
+    val rootUid: Int = 2000,
+    val rootCheck: RootCheck? = null,
     val focusRequestId: String? = null,
     val editor: EditorState? = null,
     val busy: Boolean = false,
@@ -52,7 +57,13 @@ data class UiState(
 )
 
 class GuardViewModel(app: Application) : AndroidViewModel(app) {
-    private val _state = MutableStateFlow(UiState(watchEnabled = GuardPrefs.watchEnabled(app)))
+    private val _state = MutableStateFlow(
+        UiState(
+            watchEnabled = GuardPrefs.watchEnabled(app),
+            backend = GuardPrefs.backend(app),
+            rootUid = GuardPrefs.rootUid(app),
+        ),
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var folder: GuardFolder? = GuardPrefs.folder(app)
@@ -94,8 +105,13 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshChecks() {
         viewModelScope.launch {
-            val items = withContext(Dispatchers.IO) { EnvironmentChecker.run(getApplication(), folder) }
-            _state.update { it.copy(checks = items) }
+            val s = _state.value
+            val f = folder
+            val (rootCheck, items) = withContext(Dispatchers.IO) {
+                val rc = f?.let { runCatching { it.readRootCheck() }.getOrNull() }
+                rc to EnvironmentChecker.run(getApplication(), f, s.backend, rc)
+            }
+            _state.update { it.copy(checks = items, rootCheck = rootCheck) }
         }
     }
 
@@ -127,7 +143,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             val result = withContext(Dispatchers.IO) {
-                runCatching { f.deploy(getApplication<Application>().assets, overwritePolicy) }
+                runCatching { f.deploy(getApplication<Application>().assets, overwritePolicy, guardConf()) }
             }
             _state.update {
                 it.copy(
@@ -156,6 +172,28 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             loadQueue()
         }
     }
+
+    private fun guardConf(): String = _state.value.let { GuardParsers.buildGuardConf(it.backend, it.rootUid) }
+
+    /** Enregistre le mode et met à jour guard.conf immédiatement si le dossier est choisi. */
+    private fun applyMode(backend: Backend, rootUid: Int) {
+        val app = getApplication<Application>()
+        GuardPrefs.setBackend(app, backend)
+        GuardPrefs.setRootUid(app, rootUid)
+        _state.update { it.copy(backend = backend, rootUid = rootUid) }
+        val f = folder
+        viewModelScope.launch {
+            if (f != null) {
+                val r = withContext(Dispatchers.IO) { runCatching { f.writeFile("guard.conf", guardConf()) } }
+                if (r.isFailure) showMessage("guard.conf non écrit : ${r.exceptionOrNull()?.message}")
+            }
+            refreshChecks()
+        }
+    }
+
+    fun setBackend(backend: Backend) = applyMode(backend, _state.value.rootUid)
+
+    fun setRootUid(uid: Int) = applyMode(_state.value.backend, uid)
 
     fun focusRequest(id: String) = _state.update { it.copy(focusRequestId = id) }
 

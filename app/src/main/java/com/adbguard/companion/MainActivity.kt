@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
             openTermux = ::openTermux,
             installInTermux = ::installInTermux,
             pairInTermux = ::pairInTermux,
+            rootCheckInTermux = ::rootCheckInTermux,
             setWatch = ::setWatch,
         )
         setContent { GuardTheme { GuardApp(vm, actions) } }
@@ -121,6 +122,8 @@ class MainActivity : ComponentActivity() {
         runTermuxScript("termux-pair.sh") {
             listOf(pairPort.ifBlank { "-" }, code.ifBlank { "-" }) + listOfNotNull(connectPort.ifBlank { null })
         }
+
+    private fun rootCheckInTermux() = runTermuxScript("termux-root-check.sh") { dir -> listOf(dir) }
 
     private fun notificationsAllowed() = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED

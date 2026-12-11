@@ -38,6 +38,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -70,6 +71,7 @@ import com.adbguard.companion.GuardViewModel
 import com.adbguard.companion.UiState
 import com.adbguard.companion.data.AuditEntry
 import com.adbguard.companion.data.AuditStatus
+import com.adbguard.companion.data.Backend
 import com.adbguard.companion.data.CheckItem
 import com.adbguard.companion.data.CheckState
 import com.adbguard.companion.data.PendingRequest
@@ -99,6 +101,7 @@ class GuardActions(
     val installInTermux: () -> Unit,
     val pairInTermux: (pairPort: String, code: String, connectPort: String) -> Unit,
     val setWatch: (Boolean) -> Unit,
+    val rootCheckInTermux: () -> Unit,
 )
 
 @Composable
@@ -190,6 +193,17 @@ private fun CommandBlock(commands: String, copyLabel: String = "Copier les comma
 }
 
 @Composable
+private fun ModeRow(title: String, detail: String, selected: Boolean, onSelect: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        RadioButton(selected = selected, onClick = onSelect)
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
 private fun OverlayButton(onLaunch: (Intent) -> Unit) {
     OutlinedButton(onClick = { onLaunch(SystemIntents.termuxOverlay()) }, modifier = Modifier.fillMaxWidth()) {
         Text("Autoriser Termux à s'afficher par-dessus")
@@ -197,7 +211,7 @@ private fun OverlayButton(onLaunch: (Intent) -> Unit) {
 }
 
 @Composable
-private fun FirstStepsCard(onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
+private fun FirstStepsCard(rootMode: Boolean, onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Premiers pas : prérequis Termux", style = MaterialTheme.typography.titleMedium)
@@ -205,6 +219,10 @@ private fun FirstStepsCard(onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit)
             Text("1. Coller ces commandes dans Termux", fontWeight = FontWeight.SemiBold)
             CommandBlock(TermuxSetup.PREREQUISITES, "Copier les prérequis")
             Button(onClick = onOpenTermux, modifier = Modifier.fillMaxWidth()) { Text("Ouvrir Termux pour les coller") }
+            if (rootMode) {
+                Text("Mode root : accordez aussi le root à Termux dans KernelSU, Magisk ou APatch, " +
+                    "puis lancez le test root (onglet Déploiement).", style = MaterialTheme.typography.bodySmall)
+            }
             Text("2. Affichage au premier plan", fontWeight = FontWeight.SemiBold)
             Text(TermuxSetup.OVERLAY_EXPLANATION, style = MaterialTheme.typography.bodySmall)
             OverlayButton(onLaunch)
@@ -246,7 +264,7 @@ private fun CheckRow(item: CheckItem) {
 private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
     var port by rememberSaveable { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { FirstStepsCard(onLaunch, onOpenTermux) }
+        item { FirstStepsCard(state.backend == Backend.ROOT, onLaunch, onOpenTermux) }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("État de l'environnement", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -296,8 +314,17 @@ private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) ->
     }
 }
 
-private fun termuxCommands(path: String?): String {
+private fun termuxCommands(path: String?, backend: Backend): String {
     val dir = path ?: "\$HOME/storage/shared/Documents/adb-guard"
+    if (backend == Backend.ROOT) {
+        return TermuxSetup.PREREQUISITES + "\n" + """
+            cp "$dir/adb-guard.sh" "${'$'}PREFIX/bin/adb-guard"
+            chmod 700 "${'$'}PREFIX/bin/adb-guard"
+            echo "export ADB_GUARD_DIR=\"$dir\"" >> ~/.bashrc
+            bash "$dir/termux-root-check.sh" "$dir"
+            adb-guard shell id
+        """.trimIndent()
+    }
     return TermuxSetup.PREREQUISITES + "\n" + """
         pkg install android-tools
         export ADB_GUARD_DIR="$dir"
@@ -317,7 +344,8 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
     var connectPort by rememberSaveable { mutableStateOf("") }
     // Le code d'association n'est ni sauvegardé ni conservé après l'envoi.
     var code by remember { mutableStateOf("") }
-    val commands = termuxCommands(state.termuxPath)
+    val commands = termuxCommands(state.termuxPath, state.backend)
+    val rootMode = state.backend == Backend.ROOT
     val canUseTermux = state.termuxAbsolutePath != null
     val digits = { v: String, max: Int -> v.filter(Char::isDigit).take(max) }
 
@@ -325,6 +353,25 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        SectionTitle("Mode d'exécution")
+        ModeRow("ADB sans fil (127.0.0.1)", "Sans root. Exige le débogage sans fil et un appairage.",
+            !rootMode) { vm.setBackend(Backend.ADB) }
+        ModeRow("Root (su : KernelSU, Magisk, APatch)", "Sans débogage sans fil. Termux exécute les commandes via su.",
+            rootMode) { vm.setBackend(Backend.ROOT) }
+        if (rootMode) {
+            Text("Utilisateur des commandes :", fontWeight = FontWeight.SemiBold)
+            ModeRow("Utilisateur shell (uid 2000) — recommandé", "Mêmes droits qu'adb shell : input, screencap, pm…",
+                state.rootUid != 0) { vm.setRootUid(2000) }
+            ModeRow("Root complet (uid 0)", "Tous les droits sur l'appareil. À n'utiliser que si su ne gère pas l'uid 2000.",
+                state.rootUid == 0) { vm.setRootUid(0) }
+            Text(
+                "L'application elle-même ne demande jamais le root : seul Termux l'utilise, à travers adb-guard " +
+                    "et la même politique. En mode root, seules ces commandes sont traduites : shell, exec-out, " +
+                    "push, pull, install, devices, get-state (les autres renvoient le code 6).",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+
         SectionTitle("1. Dossier partagé avec Termux")
         Text(state.folderLabel ?: "Aucun dossier choisi", fontFamily = Mono)
         if (state.hasFolder && state.termuxPath == null) {
@@ -366,26 +413,46 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
             Text("Installer / mettre à jour adb-guard dans Termux")
         }
 
-        SectionTitle("4. Appairage ADB sans fil")
-        Text(
-            "Ouvrez Débogage sans fil > « Associer l'appareil avec un code » en écran partagé, " +
-                "puis recopiez le port et le code. Le port de connexion est celui de l'écran principal.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(pairPort, { pairPort = digits(it, 5) }, label = { Text("Port assoc.") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-            OutlinedTextField(code, { code = digits(it, 6) }, label = { Text("Code") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.weight(1f))
+        if (rootMode) {
+            SectionTitle("4. Vérification du root")
+            Text("Lance su -c id dans Termux et enregistre le résultat. Acceptez la demande du gestionnaire root.",
+                style = MaterialTheme.typography.bodySmall)
+            Button(onClick = actions.rootCheckInTermux, enabled = canUseTermux, modifier = Modifier.fillMaxWidth()) {
+                Text("Tester le root dans Termux")
+            }
+            val rc = state.rootCheck
+            Text(
+                when {
+                    rc == null -> "Pas encore testé. Revenez sur l'onglet Préparation après le test pour voir le résultat."
+                    !rc.root -> "Échec du ${rc.date} : ${rc.detail}"
+                    rc.shellUid -> "Root accordé, uid 2000 pris en charge (${rc.date})."
+                    else -> "Root accordé, mais su ne gère pas l'uid 2000 : choisissez « Root complet »."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
-        OutlinedTextField(connectPort, { connectPort = digits(it, 5) }, label = { Text("Port de connexion") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-        val pairReady = (pairPort.isNotEmpty() && code.length == 6) || (pairPort.isEmpty() && connectPort.isNotEmpty())
-        Button(
-            onClick = { actions.pairInTermux(pairPort, code, connectPort); code = "" },
-            enabled = canUseTermux && pairReady,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (pairPort.isEmpty()) "Connecter" else "Appairer et connecter") }
+        if (!rootMode) {
+            SectionTitle("4. Appairage ADB sans fil")
+            Text(
+                "Ouvrez Débogage sans fil > « Associer l'appareil avec un code » en écran partagé, " +
+                    "puis recopiez le port et le code. Le port de connexion est celui de l'écran principal.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(pairPort, { pairPort = digits(it, 5) }, label = { Text("Port assoc.") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                OutlinedTextField(code, { code = digits(it, 6) }, label = { Text("Code") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.weight(1f))
+            }
+            OutlinedTextField(connectPort, { connectPort = digits(it, 5) }, label = { Text("Port de connexion") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+            val pairReady = (pairPort.isNotEmpty() && code.length == 6) || (pairPort.isEmpty() && connectPort.isNotEmpty())
+            Button(
+                onClick = { actions.pairInTermux(pairPort, code, connectPort); code = "" },
+                enabled = canUseTermux && pairReady,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (pairPort.isEmpty()) "Connecter" else "Appairer et connecter") }
+        }
 
         SectionTitle("Commandes manuelles (alternative)")
         CommandBlock(commands)
@@ -468,7 +535,7 @@ private enum class JournalFilter(val label: String) { ALL("Tout"), BLOCKED("Bloq
 private fun auditColor(s: AuditStatus): Color = when (s) {
     AuditStatus.ALLOWED, AuditStatus.APPROVED -> OkColor
     AuditStatus.BLOCKED, AuditStatus.DENIED -> MaterialTheme.colorScheme.error
-    AuditStatus.REQUIRE_CONFIRM, AuditStatus.CONFIRM_UI, AuditStatus.TIMEOUT -> WarnColor
+    AuditStatus.REQUIRE_CONFIRM, AuditStatus.CONFIRM_UI, AuditStatus.TIMEOUT, AuditStatus.UNSUPPORTED -> WarnColor
     AuditStatus.UNKNOWN -> MaterialTheme.colorScheme.outline
 }
 

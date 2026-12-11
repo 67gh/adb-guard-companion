@@ -25,8 +25,20 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | `audit.log` | `horodatage⇥STATUT⇥id⇥commande` |
 | `AGENT_MEMORY.md` | Modèle de mémoire pour l'agent (modifiable dans l'app) |
 | `termux-install.sh` | Copie `adb-guard` dans Termux, installe `android-tools`, règle `ADB_GUARD_DIR` |
+| `guard.conf` | Mode (`BACKEND=adb` ou `root`) et utilisateur root, écrit par l'app |
+| `termux-root-check.sh` | Teste `su` dans Termux, écrit `root-check.txt` |
 | `termux-pair.sh` | `adb pair` / `adb connect` en `127.0.0.1` avec le port et le code saisis |
 | `pending/`, `responses/` | Demandes et réponses de validation |
+
+## Deux modes d'exécution
+
+| | ADB sans fil (défaut) | Root (su) |
+|---|---|---|
+| Prérequis | Android 11+, Wi-Fi, débogage sans fil, appairage | KernelSU, Magisk ou APatch, root accordé à Termux |
+| Exécution | `adb` en `127.0.0.1` | `su -c "<commande>" 2000` (utilisateur shell) ou `su -c` (uid 0) |
+| Commandes | toutes | `shell`, `exec-out`, `push`, `pull`, `install`, `devices`, `get-state` ; les autres : code 6 |
+
+Le mode se choisit dans l'onglet Déploiement ; il est écrit dans `guard.conf`. La politique, les validations et le journal sont identiques dans les deux modes. L'application ne demande jamais le root elle-même : seul Termux l'utilise. En mode root, la politique bloque aussi `su`, `ksud`, `magisk` et `apd`, même appelés par chemin (`/system/bin/su`). Le bouton « Tester le root dans Termux » lance `termux-root-check.sh` et indique si votre `su` gère l'uid 2000 ; sinon, choisissez « root complet (uid 0) ».
 
 ## Premiers pas (obligatoire, une seule fois dans Termux)
 
@@ -86,7 +98,8 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 
 | Composant | État |
 |---|---|
-| `adb-guard.sh`, `policy.conf`, `termux-install.sh`, `termux-pair.sh` | TESTED (22 tests bash, faux `adb`) |
+| `adb-guard.sh`, `policy.conf`, `termux-install.sh`, `termux-pair.sh` | TESTED (37 tests bash avec faux `adb`, `su` et `pm`, dont 15 pour le mode root) |
 | `GuardParsers` (journal, demandes, chemins, validation de politique) | IMPLEMENTED, tests JUnit exécutés en CI |
 | Interface, SAF, checklist, test de port | IMPLEMENTED, vérifié sur appareil par l'utilisateur (v0.1.0) |
-| Service de surveillance, notifications, RUN_COMMAND, éditeurs (v0.2.0) | IMPLEMENTED, à vérifier sur appareil |
+| Service de surveillance, notifications, RUN_COMMAND, éditeurs (v0.2.x) | IMPLEMENTED, à vérifier sur appareil |
+| Mode root : sélection, guard.conf, test root, checklist (v0.3.0) | IMPLEMENTED, à vérifier sur appareil rooté |

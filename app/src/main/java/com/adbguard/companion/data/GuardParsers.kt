@@ -1,7 +1,7 @@
 package com.adbguard.companion.data
 
 enum class AuditStatus {
-    ALLOWED, BLOCKED, REQUIRE_CONFIRM, CONFIRM_UI, APPROVED, DENIED, TIMEOUT, UNKNOWN;
+    ALLOWED, BLOCKED, REQUIRE_CONFIRM, CONFIRM_UI, APPROVED, DENIED, TIMEOUT, UNSUPPORTED, UNKNOWN;
 
     companion object {
         fun parse(raw: String): AuditStatus = entries.firstOrNull { it.name == raw.trim() } ?: UNKNOWN
@@ -23,6 +23,12 @@ data class PendingRequest(
     val timeoutSeconds: Int,
     val command: String,
 )
+
+/** Moyen d'exécution choisi : ADB sans fil ou su (KernelSU / Magisk / APatch). */
+enum class Backend { ADB, ROOT }
+
+/** Résultat de termux-root-check.sh (root-check.txt). null = non testé. */
+data class RootCheck(val root: Boolean, val shellUid: Boolean, val date: String, val detail: String)
 
 data class PolicyIssue(val line: Int, val message: String, val blocking: Boolean)
 
@@ -64,6 +70,28 @@ object GuardParsers {
             created = map["created"].orEmpty(),
             timeoutSeconds = map["timeout"]?.toIntOrNull() ?: 0,
             command = map["command"].orEmpty(),
+        )
+    }
+
+    private fun keyValues(text: String): Map<String, String> = text.lineSequence().mapNotNull { line ->
+        val i = line.indexOf('=')
+        if (i <= 0) null else line.substring(0, i).trim() to line.substring(i + 1).trimEnd('\r')
+    }.toMap()
+
+    /** Contenu de guard.conf lu par adb-guard.sh. Seules des valeurs fixes sont écrites. */
+    fun buildGuardConf(backend: Backend, rootUid: Int): String {
+        val uid = if (rootUid == 0) 0 else 2000
+        return "# Écrit par ADB Guard Companion\nBACKEND=${if (backend == Backend.ROOT) "root" else "adb"}\nROOT_UID=$uid\nSU_BIN=su\n"
+    }
+
+    fun parseRootCheck(text: String): RootCheck? {
+        val map = keyValues(text)
+        val root = map["ROOT"] ?: return null
+        return RootCheck(
+            root = root == "ok",
+            shellUid = map["UID2000"] == "ok",
+            date = map["DATE"].orEmpty(),
+            detail = map["DETAIL"].orEmpty(),
         )
     }
 

@@ -16,6 +16,11 @@
     <!-- Visibilité de Termux (Android 11+). -->
     <queries>
         <package android:name="com.termux" />
+        <!-- Détection des gestionnaires root (mode root uniquement, information). -->
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="com.rifsxd.ksunext" />
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="me.bmax.apatch" />
     </queries>
 
     <application

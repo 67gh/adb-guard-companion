@@ -48,7 +48,7 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
     }
 
     /** Écrit les fichiers de base. Renvoie la liste des actions effectuées. */
-    fun deploy(assets: AssetManager, overwritePolicy: Boolean): List<String> {
+    fun deploy(assets: AssetManager, overwritePolicy: Boolean, guardConf: String): List<String> {
         val r = root() ?: throw IOException("Dossier inaccessible")
         val log = mutableListOf<String>()
         fun asset(name: String) = assets.open(name).use { it.readBytes().toString(Charsets.UTF_8) }
@@ -57,6 +57,8 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
         writeText(r, "README-TERMUX.txt", asset("README-TERMUX.txt")); log += "README-TERMUX.txt écrit"
         writeText(r, "termux-install.sh", asset("termux-install.sh")); log += "termux-install.sh écrit"
         writeText(r, "termux-pair.sh", asset("termux-pair.sh")); log += "termux-pair.sh écrit"
+        writeText(r, "termux-root-check.sh", asset("termux-root-check.sh")); log += "termux-root-check.sh écrit"
+        writeText(r, "guard.conf", guardConf); log += "guard.conf écrit"
 
         if (overwritePolicy || !hasFile("policy.conf")) {
             writeText(r, "policy.conf", asset("policy.conf")); log += "policy.conf écrit"
@@ -102,6 +104,8 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
     fun writeFile(name: String, text: String) {
         writeText(root() ?: throw IOException("Dossier inaccessible"), name, text)
     }
+
+    fun readRootCheck(): RootCheck? = readFile("root-check.txt")?.let(GuardParsers::parseRootCheck)
 
     fun clearAudit() = writeFile("audit.log", "")
 

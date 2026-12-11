@@ -2,8 +2,13 @@
 # adb-guard.sh — garde-fou ADB pour un agent local dans Termux.
 # Déployé par ADB Guard Companion. Usage : adb-guard <arguments adb...>
 #
-# Codes de sortie : code d'adb si exécuté ; 2 = configuration ; 3 = bloqué ;
-#                   4 = refusé ; 5 = délai de validation expiré.
+# Codes de sortie : code de la commande si exécutée ; 2 = configuration ; 3 = bloqué ;
+#                   4 = refusé ; 5 = délai expiré ; 6 = non pris en charge en mode root.
+#
+# Deux modes (guard.conf, écrit par l'application) :
+#   BACKEND=adb  : ADB sans fil en 127.0.0.1 (par défaut)
+#   BACKEND=root : su (KernelSU / Magisk / APatch), sans débogage sans fil.
+#                  ROOT_UID=2000 (utilisateur shell, comme adb) ou 0 (root complet).
 #
 # IMPORTANT : ce script est un garde-fou contre les erreurs d'un agent coopératif,
 # pas une frontière de sécurité. Un processus Termux peut appeler adb directement.
@@ -17,6 +22,23 @@ RESP_DIR="$GUARD_DIR/responses"
 TIMEOUT="${ADB_GUARD_TIMEOUT:-120}"
 ADB_BIN="${ADB_GUARD_ADB:-adb}"
 COMPANION="com.adbguard.companion/.MainActivity"
+
+# Lecture de guard.conf : clés connues et valeurs validées uniquement (jamais « source »).
+BACKEND=adb
+ROOT_UID=2000
+SU_BIN=su
+if [ -f "$GUARD_DIR/guard.conf" ]; then
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    value="${value%$'\r'}"
+    case "$key" in
+      BACKEND) case "$value" in adb|root) BACKEND="$value" ;; esac ;;
+      ROOT_UID) [[ "$value" =~ ^[0-9]{1,5}$ ]] && ROOT_UID="$value" ;;
+      SU_BIN) [[ "$value" =~ ^[A-Za-z0-9/._-]+$ ]] && SU_BIN="$value" ;;
+    esac
+  done < "$GUARD_DIR/guard.conf"
+fi
+BACKEND="${ADB_GUARD_BACKEND:-$BACKEND}"
+SU_BIN="${ADB_GUARD_SU:-$SU_BIN}"
 
 if [ "$#" -eq 0 ]; then
   echo "usage: adb-guard <arguments adb...>" >&2
@@ -33,6 +55,72 @@ CMD="$(printf '%s' "$*" | tr '\t\r\n' '   ')"
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log() { printf '%s\t%s\t%s\t%s\n' "$(now)" "$1" "$2" "$CMD" >> "$AUDIT"; }
+
+# Exécute une chaîne via su avec l'utilisateur choisi.
+su_run() {
+  if [ "$ROOT_UID" = 0 ]; then "$SU_BIN" -c "$1"; else "$SU_BIN" -c "$1" "$ROOT_UID"; fi
+}
+
+unsupported() {
+  log UNSUPPORTED "$ID"
+  echo "adb-guard: non pris en charge en mode root : $1" >&2
+  exit 6
+}
+
+# Chemins acceptés pour push / pull / install en mode root (pas de guillemets ni d'espaces).
+safe_path() { [[ "$1" =~ ^[A-Za-z0-9._/@+-]+$ ]]; }
+
+# Traduction des sous-commandes adb courantes vers su.
+run_root() {
+  local args=("$@")
+  if [ "${args[0]:-}" = "-s" ]; then args=("${args[@]:2}"); fi
+  local sub="${args[0]:-}"
+  local rest=("${args[@]:1}")
+  case "$sub" in
+    devices) printf 'List of devices attached\nroot-local\tdevice\n\n'; exit 0 ;;
+    get-state) echo device; exit 0 ;;
+    get-serialno) echo root-local; exit 0 ;;
+    version) echo "adb-guard mode root ($SU_BIN, uid $ROOT_UID)"; exit 0 ;;
+    shell|exec-out)
+      [ "${#rest[@]}" -gt 0 ] || unsupported "shell interactif"
+      su_run "${rest[*]}"
+      exit $?
+      ;;
+    push)
+      [ "${#rest[@]}" -eq 2 ] && safe_path "${rest[0]}" && safe_path "${rest[1]}" || unsupported "push (2 chemins simples attendus)"
+      [ -f "${rest[0]}" ] || unsupported "fichier local introuvable : ${rest[0]}"
+      su_run "cat > '${rest[1]}'" < "${rest[0]}"
+      exit $?
+      ;;
+    pull)
+      [ "${#rest[@]}" -eq 2 ] && safe_path "${rest[0]}" && safe_path "${rest[1]}" || unsupported "pull (2 chemins simples attendus)"
+      local dest="${rest[1]}"
+      [ -d "$dest" ] && dest="$dest/$(basename "${rest[0]}")"
+      su_run "cat '${rest[0]}'" > "$dest"
+      exit $?
+      ;;
+    install)
+      local flags=() apk="" a
+      for a in "${rest[@]}"; do
+        case "$a" in
+          -r|-d|-g|-t) flags+=("$a") ;;
+          -*) unsupported "option install $a" ;;
+          *) apk="$a" ;;
+        esac
+      done
+      [ -n "$apk" ] && safe_path "$apk" && [ -f "$apk" ] || unsupported "install (APK local introuvable)"
+      local size
+      size="$(wc -c < "$apk" | tr -d ' ')"
+      su_run "pm install ${flags[*]} -S $size" < "$apk"
+      exit $?
+      ;;
+    *) unsupported "adb $sub" ;;
+  esac
+}
+
+execute() {
+  if [ "$BACKEND" = root ]; then run_root "$@"; else exec "$ADB_BIN" "$@"; fi
+}
 
 # Première règle correspondante de policy.conf ; défaut : CONFIRM.
 classify() {
@@ -60,7 +148,7 @@ DECISION="$(classify)"
 case "$DECISION" in
   ALLOW)
     log ALLOWED "$ID"
-    exec "$ADB_BIN" "$@"
+    execute "$@"
     ;;
   BLOCK)
     log BLOCKED "$ID"
@@ -108,7 +196,7 @@ rm -f "$REQ" "$RESP"
 case "$ANSWER" in
   APPROVE)
     log APPROVED "$ID"
-    exec "$ADB_BIN" "$@"
+    execute "$@"
     ;;
   "")
     log TIMEOUT "$ID"

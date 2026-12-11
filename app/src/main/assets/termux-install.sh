@@ -13,7 +13,10 @@ if [ ! -f "$DIR/adb-guard.sh" ]; then
   exit 1
 fi
 
-if ! command -v adb >/dev/null 2>&1; then
+BACKEND="$(grep -m1 '^BACKEND=' "$DIR/guard.conf" 2>/dev/null | cut -d= -f2 | tr -d '\r')"
+if [ "$BACKEND" = root ]; then
+  echo "Mode root : android-tools n'est pas nécessaire."
+elif ! command -v adb >/dev/null 2>&1; then
   if command -v pkg >/dev/null 2>&1; then
     echo "Installation d'android-tools..."
     pkg install -y android-tools || { echo "ERREUR : pkg install a échoué"; exit 1; }

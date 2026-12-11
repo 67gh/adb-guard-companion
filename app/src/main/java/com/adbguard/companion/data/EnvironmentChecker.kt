@@ -18,39 +18,87 @@ object EnvironmentChecker {
     const val TERMUX = "com.termux"
     private const val ADB_WIFI_ENABLED = "adb_wifi_enabled" // clé non publique : lecture tentée, jamais supposée
 
-    fun run(context: Context, folder: GuardFolder?): List<CheckItem> = buildList {
+    /** Gestionnaires root connus (visibles grâce aux <queries> du manifeste). */
+    private val ROOT_MANAGERS = linkedMapOf(
+        "me.weishu.kernelsu" to "KernelSU",
+        "com.rifsxd.ksunext" to "KernelSU Next",
+        "com.topjohnwu.magisk" to "Magisk",
+        "me.bmax.apatch" to "APatch",
+    )
+
+    private fun isInstalled(context: Context, pkg: String): Boolean = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(pkg, 0)
+        true
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    fun run(context: Context, folder: GuardFolder?, backend: Backend, rootCheck: RootCheck?): List<CheckItem> = buildList {
         val sdk = Build.VERSION.SDK_INT
         add(
             CheckItem(
-                "Version d'Android",
-                if (sdk >= 30) CheckState.OK else CheckState.FAIL,
-                "Android ${Build.VERSION.RELEASE} (API $sdk)" +
-                    if (sdk < 30) " — le débogage sans fil exige Android 11" else "",
+                "Mode",
+                CheckState.OK,
+                if (backend == Backend.ROOT) "Root (su) — débogage sans fil non utilisé" else "ADB sans fil (127.0.0.1)",
             ),
         )
-        val cr = context.contentResolver
-        add(globalCheck(cr, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, "Options pour les développeurs"))
-        add(globalCheck(cr, Settings.Global.ADB_ENABLED, "Débogage ADB"))
-        add(globalCheck(cr, ADB_WIFI_ENABLED, "Débogage sans fil"))
+        if (backend == Backend.ADB) {
+            add(
+                CheckItem(
+                    "Version d'Android",
+                    if (sdk >= 30) CheckState.OK else CheckState.FAIL,
+                    "Android ${Build.VERSION.RELEASE} (API $sdk)" +
+                        if (sdk < 30) " — le débogage sans fil exige Android 11 (utilisez le mode root)" else "",
+                ),
+            )
+            val cr = context.contentResolver
+            add(globalCheck(cr, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, "Options pour les développeurs"))
+            add(globalCheck(cr, Settings.Global.ADB_ENABLED, "Débogage ADB"))
+            add(globalCheck(cr, ADB_WIFI_ENABLED, "Débogage sans fil"))
 
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        add(
-            CheckItem(
-                "Wi-Fi",
-                if (wifi) CheckState.OK else CheckState.WARN,
-                if (wifi) "Connecté" else "Le débogage sans fil exige une connexion Wi-Fi",
-            ),
-        )
-
-        val termux = try {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(TERMUX, 0)
-            true
-        } catch (e: PackageManager.NameNotFoundException) {
-            false
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            add(
+                CheckItem(
+                    "Wi-Fi",
+                    if (wifi) CheckState.OK else CheckState.WARN,
+                    if (wifi) "Connecté" else "Le débogage sans fil exige une connexion Wi-Fi",
+                ),
+            )
+        } else {
+            add(CheckItem("Version d'Android", CheckState.OK, "Android ${Build.VERSION.RELEASE} (API $sdk)"))
+            val managers = ROOT_MANAGERS.filterKeys { isInstalled(context, it) }.values
+            add(
+                CheckItem(
+                    "Gestionnaire root",
+                    if (managers.isNotEmpty()) CheckState.OK else CheckState.UNKNOWN,
+                    if (managers.isNotEmpty()) managers.joinToString() + " détecté"
+                    else "Aucun gestionnaire connu détecté (le test dans Termux fait foi)",
+                ),
+            )
+            add(
+                when {
+                    rootCheck == null -> CheckItem("Root pour Termux", CheckState.WARN,
+                        "Non testé : onglet Déploiement > « Tester le root dans Termux »")
+                    !rootCheck.root -> CheckItem("Root pour Termux", CheckState.FAIL,
+                        "Refusé ou absent (${rootCheck.date}) : accordez le root à Termux dans le gestionnaire")
+                    else -> CheckItem("Root pour Termux", CheckState.OK, "Accordé (${rootCheck.date})")
+                },
+            )
+            if (rootCheck?.root == true) {
+                add(
+                    CheckItem(
+                        "su vers l'utilisateur shell (uid 2000)",
+                        if (rootCheck.shellUid) CheckState.OK else CheckState.WARN,
+                        if (rootCheck.shellUid) "Pris en charge" else "Non pris en charge : choisissez « root complet (uid 0) »",
+                    ),
+                )
+            }
         }
+
+        val termux = isInstalled(context, TERMUX)
         add(CheckItem("Termux", if (termux) CheckState.OK else CheckState.FAIL, if (termux) "Installé" else "Non installé"))
         if (termux) {
             val pm = context.getSystemService(PowerManager::class.java)
@@ -92,7 +140,7 @@ object EnvironmentChecker {
             !folder.isAccessible() -> add(CheckItem("Dossier partagé", CheckState.FAIL, "Accès perdu : choisissez à nouveau le dossier"))
             else -> {
                 add(CheckItem("Dossier partagé", CheckState.OK, folder.treeDocumentId()))
-                for (name in listOf("adb-guard.sh", "policy.conf", "AGENT_MEMORY.md")) {
+                for (name in listOf("adb-guard.sh", "policy.conf", "guard.conf", "AGENT_MEMORY.md")) {
                     val present = folder.hasFile(name)
                     add(CheckItem(name, if (present) CheckState.OK else CheckState.WARN, if (present) "Présent" else "Absent : lancez le déploiement"))
                 }
