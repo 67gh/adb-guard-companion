@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 
 enum class CheckState { OK, WARN, FAIL, UNKNOWN }
 
@@ -59,6 +60,29 @@ object EnvironmentChecker {
                     "Batterie (Termux)",
                     if (ignoring) CheckState.OK else CheckState.WARN,
                     if (ignoring) "Non restreint" else "Optimisé : Android peut suspendre l'agent",
+                ),
+            )
+            val runCommand = ContextCompat.checkSelfPermission(context, TermuxBridge.PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+            add(
+                CheckItem(
+                    "Permission « Exécuter des commandes dans Termux »",
+                    if (runCommand) CheckState.OK else CheckState.WARN,
+                    if (runCommand) "Accordée" else "Pas encore accordée : demandée au premier bouton Termux",
+                ),
+            )
+            add(
+                CheckItem(
+                    "Affichage par-dessus les autres apps (Termux)",
+                    CheckState.UNKNOWN,
+                    "Illisible depuis une autre application : activez-le via « Premiers pas »",
+                ),
+            )
+            add(
+                CheckItem(
+                    "allow-external-apps (Termux)",
+                    CheckState.UNKNOWN,
+                    "Illisible depuis une autre application : appliquez les prérequis de « Premiers pas »",
                 ),
             )
         }

@@ -11,5 +11,8 @@ object SystemIntents {
     fun termuxAppDetails() =
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${EnvironmentChecker.TERMUX}"))
     fun batteryOptimizationList() = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    /** Écran « Afficher par-dessus les autres applications » de Termux (repli : fiche de l'app). */
+    fun termuxOverlay() =
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${EnvironmentChecker.TERMUX}"))
     fun fallback() = Intent(Settings.ACTION_SETTINGS)
 }

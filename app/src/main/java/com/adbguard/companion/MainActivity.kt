@@ -110,7 +110,7 @@ class MainActivity : ComponentActivity() {
             ?: return vm.showMessage("Choisissez un dossier du stockage interne")
         withTermuxPermission {
             TermuxBridge.runScript(this, "$dir/$script", args(dir))
-                .onSuccess { vm.showMessage("Commande envoyée à Termux") }
+                .onSuccess { vm.showMessage("Envoyé à Termux. Erreur « allow-external-apps » ? Voir Premiers pas.") }
                 .onFailure { vm.showMessage("Termux : ${it.message}") }
         }
     }

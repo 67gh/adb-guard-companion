@@ -179,6 +179,40 @@ private fun EditorDialog(editor: EditorState, vm: GuardViewModel) {
 }
 
 @Composable
+private fun CommandBlock(commands: String, copyLabel: String = "Copier les commandes") {
+    val clipboard = LocalClipboardManager.current
+    Surface(tonalElevation = 2.dp, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+        Text(commands, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+    }
+    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(commands)) }, modifier = Modifier.fillMaxWidth()) {
+        Text(copyLabel)
+    }
+}
+
+@Composable
+private fun OverlayButton(onLaunch: (Intent) -> Unit) {
+    OutlinedButton(onClick = { onLaunch(SystemIntents.termuxOverlay()) }, modifier = Modifier.fillMaxWidth()) {
+        Text("Autoriser Termux à s'afficher par-dessus")
+    }
+}
+
+@Composable
+private fun FirstStepsCard(onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Premiers pas : prérequis Termux", style = MaterialTheme.typography.titleMedium)
+            Text(TermuxSetup.EXPLANATION, style = MaterialTheme.typography.bodySmall)
+            Text("1. Coller ces commandes dans Termux", fontWeight = FontWeight.SemiBold)
+            CommandBlock(TermuxSetup.PREREQUISITES, "Copier les prérequis")
+            Button(onClick = onOpenTermux, modifier = Modifier.fillMaxWidth()) { Text("Ouvrir Termux pour les coller") }
+            Text("2. Affichage au premier plan", fontWeight = FontWeight.SemiBold)
+            Text(TermuxSetup.OVERLAY_EXPLANATION, style = MaterialTheme.typography.bodySmall)
+            OverlayButton(onLaunch)
+        }
+    }
+}
+
+@Composable
 private fun SectionTitle(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
 }
@@ -212,6 +246,7 @@ private fun CheckRow(item: CheckItem) {
 private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
     var port by rememberSaveable { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { FirstStepsCard(onLaunch, onOpenTermux) }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("État de l'environnement", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -263,10 +298,7 @@ private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) ->
 
 private fun termuxCommands(path: String?): String {
     val dir = path ?: "\$HOME/storage/shared/Documents/adb-guard"
-    return """
-        termux-setup-storage
-        mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties
-        termux-reload-settings
+    return TermuxSetup.PREREQUISITES + "\n" + """
         pkg install android-tools
         export ADB_GUARD_DIR="$dir"
         echo "export ADB_GUARD_DIR=\"$dir\"" >> ~/.bashrc
@@ -285,7 +317,6 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
     var connectPort by rememberSaveable { mutableStateOf("") }
     // Le code d'association n'est ni sauvegardé ni conservé après l'envoi.
     var code by remember { mutableStateOf("") }
-    val clipboard = LocalClipboardManager.current
     val commands = termuxCommands(state.termuxPath)
     val canUseTermux = state.termuxAbsolutePath != null
     val digits = { v: String, max: Int -> v.filter(Char::isDigit).take(max) }
@@ -323,9 +354,12 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
         }
 
         SectionTitle("3. Installation dans Termux")
+        Text(TermuxSetup.EXPLANATION, style = MaterialTheme.typography.bodySmall)
+        CommandBlock(TermuxSetup.PREREQUISITES, "Copier les prérequis")
+        Text(TermuxSetup.OVERLAY_EXPLANATION, style = MaterialTheme.typography.bodySmall)
+        OverlayButton(actions.launch)
         Text(
-            "Nécessite une fois : termux-setup-storage et allow-external-apps (commandes ci-dessous), " +
-                "puis la permission « Exécuter des commandes dans Termux ». La sortie s'affiche dans Termux.",
+            "Ensuite, acceptez la permission « Exécuter des commandes dans Termux ». La sortie s'affiche dans Termux.",
             style = MaterialTheme.typography.bodySmall,
         )
         Button(onClick = actions.installInTermux, enabled = canUseTermux, modifier = Modifier.fillMaxWidth()) {
@@ -354,12 +388,7 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
         ) { Text(if (pairPort.isEmpty()) "Connecter" else "Appairer et connecter") }
 
         SectionTitle("Commandes manuelles (alternative)")
-        Surface(tonalElevation = 2.dp, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
-            Text(commands, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-        }
-        OutlinedButton(onClick = { clipboard.setText(AnnotatedString(commands)) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Copier les commandes")
-        }
+        CommandBlock(commands)
     }
 }
 

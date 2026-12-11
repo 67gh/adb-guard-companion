@@ -5,8 +5,14 @@ Méthode rapide : dans l'application, onglet Déploiement, boutons
 « Installer / mettre à jour adb-guard dans Termux » puis « Appairer et
 connecter ». Prérequis une seule fois dans Termux :
      termux-setup-storage
-     mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties
+     mkdir -p ~/.termux
+     sed -i '/allow-external-apps/d' ~/.termux/termux.properties 2>/dev/null
+     echo "allow-external-apps = true" >> ~/.termux/termux.properties
      termux-reload-settings
+   Sans cela, Termux affiche « RunCommandService requires allow-external-apps ».
+   Puis : Réglages Android > Applications > Termux > Afficher par-dessus les
+   autres applications > Autoriser (sinon Termux ne peut pas s'ouvrir au
+   premier plan quand l'application ou le garde-fou le demande).
 
 Méthode manuelle ci-dessous. Ces étapes restent manuelles : Android interdit à une application ordinaire
 d'activer le débogage sans fil ou d'appairer ADB à votre place.

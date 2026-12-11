@@ -28,6 +28,20 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | `termux-pair.sh` | `adb pair` / `adb connect` en `127.0.0.1` avec le port et le code saisis |
 | `pending/`, `responses/` | Demandes et réponses de validation |
 
+## Premiers pas (obligatoire, une seule fois dans Termux)
+
+```
+termux-setup-storage
+mkdir -p ~/.termux
+sed -i '/allow-external-apps/d' ~/.termux/termux.properties 2>/dev/null
+echo "allow-external-apps = true" >> ~/.termux/termux.properties
+termux-reload-settings
+```
+
+Puis, dans les réglages Android : **Termux > Afficher par-dessus les autres applications > Autoriser** (bouton direct dans l'app). Depuis Android 10, sans cette autorisation, Termux ne peut pas ouvrir sa session quand l'app le lui demande, et le garde-fou ne peut pas faire apparaître l'écran de validation.
+
+Sans `allow-external-apps`, Termux refuse les boutons de l'app avec l'erreur « RunCommandService requires allow-external-apps ». L'application affiche ces commandes avec un bouton Copier en tête de l'onglet Préparation.
+
 ## Fonctions
 
 - **Préparation** : checklist (Android, options développeur, ADB, débogage sans fil, Wi-Fi, Termux, batterie, fichiers, journal), raccourcis vers les écrans système, test de port local.
