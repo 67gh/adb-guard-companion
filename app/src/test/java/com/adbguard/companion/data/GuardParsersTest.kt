@@ -64,4 +64,33 @@ class GuardParsersTest {
         assertEquals("\$HOME/storage/shared", GuardParsers.toTermuxPath("primary:"))
         assertNull(GuardParsers.toTermuxPath("1234-ABCD:adb-guard"))
     }
+
+    @Test
+    fun termuxAbsolutePath() {
+        assertEquals(
+            "/data/data/com.termux/files/home/storage/shared/Documents/adb-guard",
+            GuardParsers.toTermuxAbsolutePath("primary:Documents/adb-guard"),
+        )
+        assertNull(GuardParsers.toTermuxAbsolutePath("1234-ABCD:x"))
+    }
+
+    @Test
+    fun policyValidationFindsBlockingErrors() {
+        val issues = GuardParsers.validatePolicy("# commentaire\nALLOW ^devices$\nPERMIT x\nBLOCK\nBLOCK \n")
+        assertEquals(listOf(3, 4, 5), issues.filter { it.blocking }.map { it.line })
+    }
+
+    @Test
+    fun policyValidationWarnsOnJavaIncompatibleRegex() {
+        val issues = GuardParsers.validatePolicy("CONFIRM [[:alpha:]\n")
+        assertEquals(1, issues.size)
+        assertFalse(issues[0].blocking)
+    }
+
+    @Test
+    fun defaultPolicyIsValid() {
+        // Les tests Gradle s'exécutent depuis le dossier du module app/.
+        val text = java.io.File("src/main/assets/policy.conf").readText()
+        assertTrue(GuardParsers.validatePolicy(text).none { it.blocking })
+    }
 }

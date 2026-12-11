@@ -44,5 +44,35 @@ mv "$D/policy.conf" "$D/p.bak"; c=$(ADB_GUARD_TIMEOUT=1 run devices); check "san
 c=$(ADB_GUARD_DIR=/nonexistent run devices); [ "$c" = 2 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL dossier absent"; }
 c=$(run); [ "$c" = 2 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL sans argument"; }
 
+# --- termux-install.sh ---
+INST="$ROOT/app/src/main/assets/termux-install.sh"
+BIN="$WORK/bin"; mkdir -p "$BIN"; RC="$WORK/bashrc"
+cp "$SCRIPT" "$D/adb-guard.sh"
+PATH="$WORK:$PATH" ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$RC" bash "$INST" "$D" >/dev/null 2>&1
+c=$?
+[ "$c" = 0 ] && [ -x "$BIN/adb-guard" ] && grep -q "^export ADB_GUARD_DIR=\"$D\"$" "$RC" && PASS=$((PASS+1)) && echo "OK   install" || { FAIL=$((FAIL+1)); echo "FAIL install ($c)"; }
+PATH="$WORK:$PATH" ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$RC" bash "$INST" "$D" >/dev/null 2>&1
+[ "$(grep -c ADB_GUARD_DIR "$RC")" = 1 ] && PASS=$((PASS+1)) && echo "OK   install idempotente" || { FAIL=$((FAIL+1)); echo "FAIL install répétée"; }
+ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$RC" bash "$INST" "$WORK/vide" >/dev/null 2>&1
+[ "$?" = 1 ] && PASS=$((PASS+1)) && echo "OK   install sans fichiers -> erreur" || { FAIL=$((FAIL+1)); echo "FAIL install sans fichiers"; }
+
+# --- termux-pair.sh ---
+PAIR="$ROOT/app/src/main/assets/termux-pair.sh"
+cat > "$WORK/adbpair" <<'FAKE'
+#!/usr/bin/env bash
+case "$1" in
+  pair) [ "$3" = 123456 ] && echo "Successfully paired to $2" || echo "Failed: Wrong password" ;;
+  connect) echo "connected to $2" ;;
+  devices) echo "List of devices attached" ;;
+esac
+FAKE
+chmod +x "$WORK/adbpair"
+pr() { ADB_GUARD_ADB="$WORK/adbpair" bash "$PAIR" "$@" >/dev/null 2>&1; echo $?; }
+[ "$(pr 37000 123456 41000)" = 0 ] && PASS=$((PASS+1)) && echo "OK   appairage + connexion" || { FAIL=$((FAIL+1)); echo "FAIL appairage"; }
+[ "$(pr 37000 999999)" = 1 ] && PASS=$((PASS+1)) && echo "OK   mauvais code -> échec" || { FAIL=$((FAIL+1)); echo "FAIL mauvais code"; }
+[ "$(pr 37000 12ab56)" = 2 ] && PASS=$((PASS+1)) && echo "OK   code invalide refusé" || { FAIL=$((FAIL+1)); echo "FAIL code invalide"; }
+[ "$(pr 99999 123456)" = 2 ] && PASS=$((PASS+1)) && echo "OK   port invalide refusé" || { FAIL=$((FAIL+1)); echo "FAIL port invalide"; }
+[ "$(pr - - 41000)" = 0 ] && PASS=$((PASS+1)) && echo "OK   connexion seule" || { FAIL=$((FAIL+1)); echo "FAIL connexion seule"; }
+
 echo "Résultat : $PASS réussis, $FAIL échoués"
 [ "$FAIL" -eq 0 ]

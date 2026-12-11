@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,6 +42,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -63,6 +65,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.adbguard.companion.EditorState
 import com.adbguard.companion.GuardViewModel
 import com.adbguard.companion.UiState
 import com.adbguard.companion.data.AuditEntry
@@ -88,13 +91,18 @@ private val OkColor = Color(0xFF2E7D32)
 private val WarnColor = Color(0xFFE09F00)
 private val Mono = FontFamily.Monospace
 
+/** Actions qui exigent l'activité (permissions, intents, service). */
+class GuardActions(
+    val pickFolder: () -> Unit,
+    val launch: (Intent) -> Unit,
+    val openTermux: () -> Unit,
+    val installInTermux: () -> Unit,
+    val pairInTermux: (pairPort: String, code: String, connectPort: String) -> Unit,
+    val setWatch: (Boolean) -> Unit,
+)
+
 @Composable
-fun GuardApp(
-    vm: GuardViewModel,
-    onPickFolder: () -> Unit,
-    onLaunch: (Intent) -> Unit,
-    onOpenTermux: () -> Unit,
-) {
+fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
     val state by vm.state.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
@@ -106,8 +114,8 @@ fun GuardApp(
         }
     }
     // Une nouvelle demande ouvre directement l'onglet Validation.
-    LaunchedEffect(state.pending.size) {
-        if (state.pending.isNotEmpty()) tab = 2
+    LaunchedEffect(state.pending.size, state.focusRequestId) {
+        if (state.pending.isNotEmpty() || state.focusRequestId != null) tab = 2
     }
 
     Scaffold(
@@ -132,13 +140,42 @@ fun GuardApp(
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
-                0 -> PrepScreen(state, vm, onLaunch, onOpenTermux)
-                1 -> DeployScreen(state, vm, onPickFolder)
-                2 -> ValidationScreen(state, vm)
-                else -> JournalScreen(state)
+                0 -> PrepScreen(state, vm, actions.launch, actions.openTermux)
+                1 -> DeployScreen(state, vm, actions)
+                2 -> ValidationScreen(state, vm, actions.setWatch)
+                else -> JournalScreen(state, vm)
             }
         }
     }
+    state.editor?.let { EditorDialog(it, vm) }
+}
+
+@Composable
+private fun EditorDialog(editor: EditorState, vm: GuardViewModel) {
+    val blocking = editor.issues.any { it.blocking }
+    AlertDialog(
+        onDismissRequest = { vm.closeEditor() },
+        title = { Text(editor.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = editor.text,
+                    onValueChange = { vm.updateEditor(it) },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp),
+                )
+                editor.issues.take(6).forEach { issue ->
+                    Text(
+                        "Ligne ${issue.line} : ${issue.message}",
+                        color = if (issue.blocking) MaterialTheme.colorScheme.error else WarnColor,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.saveEditor() }, enabled = !blocking) { Text("Enregistrer") } },
+        dismissButton = { TextButton(onClick = { vm.closeEditor() }) { Text("Annuler") } },
+    )
 }
 
 @Composable
@@ -228,6 +265,8 @@ private fun termuxCommands(path: String?): String {
     val dir = path ?: "\$HOME/storage/shared/Documents/adb-guard"
     return """
         termux-setup-storage
+        mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties
+        termux-reload-settings
         pkg install android-tools
         export ADB_GUARD_DIR="$dir"
         echo "export ADB_GUARD_DIR=\"$dir\"" >> ~/.bashrc
@@ -240,24 +279,32 @@ private fun termuxCommands(path: String?): String {
 }
 
 @Composable
-private fun DeployScreen(state: UiState, vm: GuardViewModel, onPickFolder: () -> Unit) {
+private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActions) {
     var overwritePolicy by rememberSaveable { mutableStateOf(false) }
+    var pairPort by rememberSaveable { mutableStateOf("") }
+    var connectPort by rememberSaveable { mutableStateOf("") }
+    // Le code d'association n'est ni sauvegardé ni conservé après l'envoi.
+    var code by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
     val commands = termuxCommands(state.termuxPath)
+    val canUseTermux = state.termuxAbsolutePath != null
+    val digits = { v: String, max: Int -> v.filter(Char::isDigit).take(max) }
 
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        SectionTitle("Dossier partagé avec Termux")
+        SectionTitle("1. Dossier partagé avec Termux")
         Text(state.folderLabel ?: "Aucun dossier choisi", fontFamily = Mono)
         if (state.hasFolder && state.termuxPath == null) {
             Text("Ce dossier n'est pas dans le stockage interne : Termux ne pourra pas y accéder via ~/storage/shared.",
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        Button(onClick = onPickFolder, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = actions.pickFolder, modifier = Modifier.fillMaxWidth()) {
             Text(if (state.hasFolder) "Changer de dossier" else "Choisir un dossier (ex. Documents/adb-guard)")
         }
+
+        SectionTitle("2. Fichiers")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = overwritePolicy, onCheckedChange = { overwritePolicy = it })
             Text("Remplacer policy.conf par la version par défaut")
@@ -268,13 +315,45 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, onPickFolder: () ->
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Déployer / mettre à jour les fichiers") }
         state.deployLog.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.openEditor(GuardViewModel.POLICY) }, enabled = state.hasFolder,
+                modifier = Modifier.weight(1f)) { Text("Politique") }
+            OutlinedButton(onClick = { vm.openEditor(GuardViewModel.MEMORY) }, enabled = state.hasFolder,
+                modifier = Modifier.weight(1f)) { Text("Mémoire agent") }
+        }
 
-        SectionTitle("Étapes manuelles dans Termux")
+        SectionTitle("3. Installation dans Termux")
         Text(
-            "Les scripts du stockage partagé ne sont pas exécutables : la copie dans \$PREFIX/bin est obligatoire, " +
-                "et à refaire après chaque mise à jour. Les ports viennent de l'écran Débogage sans fil.",
+            "Nécessite une fois : termux-setup-storage et allow-external-apps (commandes ci-dessous), " +
+                "puis la permission « Exécuter des commandes dans Termux ». La sortie s'affiche dans Termux.",
             style = MaterialTheme.typography.bodySmall,
         )
+        Button(onClick = actions.installInTermux, enabled = canUseTermux, modifier = Modifier.fillMaxWidth()) {
+            Text("Installer / mettre à jour adb-guard dans Termux")
+        }
+
+        SectionTitle("4. Appairage ADB sans fil")
+        Text(
+            "Ouvrez Débogage sans fil > « Associer l'appareil avec un code » en écran partagé, " +
+                "puis recopiez le port et le code. Le port de connexion est celui de l'écran principal.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(pairPort, { pairPort = digits(it, 5) }, label = { Text("Port assoc.") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+            OutlinedTextField(code, { code = digits(it, 6) }, label = { Text("Code") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.weight(1f))
+        }
+        OutlinedTextField(connectPort, { connectPort = digits(it, 5) }, label = { Text("Port de connexion") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+        val pairReady = (pairPort.isNotEmpty() && code.length == 6) || (pairPort.isEmpty() && connectPort.isNotEmpty())
+        Button(
+            onClick = { actions.pairInTermux(pairPort, code, connectPort); code = "" },
+            enabled = canUseTermux && pairReady,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (pairPort.isEmpty()) "Connecter" else "Appairer et connecter") }
+
+        SectionTitle("Commandes manuelles (alternative)")
         Surface(tonalElevation = 2.dp, shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
             Text(commands, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
         }
@@ -297,28 +376,46 @@ private fun statusLabel(s: AuditStatus): String = when (s) {
 }
 
 @Composable
-private fun ValidationScreen(state: UiState, vm: GuardViewModel) {
+private fun ValidationScreen(state: UiState, vm: GuardViewModel, setWatch: (Boolean) -> Unit) {
     var toApprove by remember { mutableStateOf<PendingRequest?>(null) }
+
+    // Ouverture depuis une notification : confirmation explicite de la demande ciblée.
+    LaunchedEffect(state.focusRequestId, state.pending) {
+        val id = state.focusRequestId ?: return@LaunchedEffect
+        val req = state.pending.firstOrNull { it.id == id }
+        if (req != null) {
+            toApprove = req
+            vm.clearFocus()
+        }
+    }
 
     if (!state.hasFolder) {
         Text("Choisissez d'abord le dossier partagé (onglet Déploiement).", Modifier.padding(16.dp))
         return
     }
-    if (state.pending.isEmpty()) {
-        Text("Aucune demande en attente. Cette liste est actualisée toutes les 2 secondes tant que l'application est ouverte.",
-            Modifier.padding(16.dp))
-    } else {
-        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(state.pending, key = { it.id }) { req ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(statusLabel(req.status), fontWeight = FontWeight.Bold, color = WarnColor)
-                        Text("adb ${req.command}", fontFamily = Mono)
-                        Text(expiryText(req), style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { vm.respond(req.id, false) }, modifier = Modifier.weight(1f)) { Text("Refuser") }
-                            Button(onClick = { toApprove = req }, modifier = Modifier.weight(1f)) { Text("Approuver…") }
-                        }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Surveillance en arrière-plan", fontWeight = FontWeight.SemiBold)
+                    Text("Notification pour chaque demande, même application fermée",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = state.watchEnabled, onCheckedChange = setWatch)
+            }
+        }
+        if (state.pending.isEmpty()) {
+            item { Text("Aucune demande en attente.") }
+        }
+        items(state.pending, key = { it.id }) { req ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(statusLabel(req.status), fontWeight = FontWeight.Bold, color = WarnColor)
+                    Text("adb ${req.command}", fontFamily = Mono)
+                    Text(expiryText(req), style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.respond(req.id, false) }, modifier = Modifier.weight(1f)) { Text("Refuser") }
+                        Button(onClick = { toApprove = req }, modifier = Modifier.weight(1f)) { Text("Approuver…") }
                     }
                 }
             }
@@ -347,8 +444,9 @@ private fun auditColor(s: AuditStatus): Color = when (s) {
 }
 
 @Composable
-private fun JournalScreen(state: UiState) {
+private fun JournalScreen(state: UiState, vm: GuardViewModel) {
     var filter by rememberSaveable { mutableStateOf(JournalFilter.ALL) }
+    var confirmClear by remember { mutableStateOf(false) }
     val entries: List<AuditEntry> = when (filter) {
         JournalFilter.ALL -> state.audit
         JournalFilter.BLOCKED -> state.audit.filter { it.status == AuditStatus.BLOCKED || it.status == AuditStatus.DENIED }
@@ -362,6 +460,8 @@ private fun JournalScreen(state: UiState) {
                 JournalFilter.entries.forEach { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
                 }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { confirmClear = true }, enabled = state.audit.isNotEmpty()) { Text("Vider") }
             }
         }
         if (entries.isEmpty()) item { Text("Aucune entrée.") }
@@ -375,5 +475,14 @@ private fun JournalScreen(state: UiState) {
                 Text("adb ${e.command}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Vider le journal ?") },
+            text = { Text("audit.log sera effacé définitivement.") },
+            confirmButton = { TextButton(onClick = { vm.clearAudit(); confirmClear = false }) { Text("Vider") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Annuler") } },
+        )
     }
 }

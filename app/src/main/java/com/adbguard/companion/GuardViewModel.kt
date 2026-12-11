@@ -1,7 +1,6 @@
 package com.adbguard.companion
 
 import android.app.Application
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -11,7 +10,10 @@ import com.adbguard.companion.data.CheckItem
 import com.adbguard.companion.data.EnvironmentChecker
 import com.adbguard.companion.data.GuardFolder
 import com.adbguard.companion.data.GuardParsers
+import com.adbguard.companion.data.GuardPrefs
 import com.adbguard.companion.data.PendingRequest
+import com.adbguard.companion.data.PolicyIssue
+import com.adbguard.companion.service.GuardNotifications
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -25,25 +27,35 @@ import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
 
+/** Fichier ouvert dans l'éditeur intégré. */
+data class EditorState(
+    val name: String,
+    val text: String,
+    val issues: List<PolicyIssue> = emptyList(),
+)
+
 data class UiState(
     val checks: List<CheckItem> = emptyList(),
     val hasFolder: Boolean = false,
     val folderLabel: String? = null,
     val termuxPath: String? = null,
+    val termuxAbsolutePath: String? = null,
     val pending: List<PendingRequest> = emptyList(),
     val audit: List<AuditEntry> = emptyList(),
     val deployLog: List<String> = emptyList(),
     val portResult: String? = null,
+    val watchEnabled: Boolean = false,
+    val focusRequestId: String? = null,
+    val editor: EditorState? = null,
     val busy: Boolean = false,
     val message: String? = null,
 )
 
 class GuardViewModel(app: Application) : AndroidViewModel(app) {
-    private val prefs = app.getSharedPreferences("guard", Context.MODE_PRIVATE)
-    private val _state = MutableStateFlow(UiState())
+    private val _state = MutableStateFlow(UiState(watchEnabled = GuardPrefs.watchEnabled(app)))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private var folder: GuardFolder? = prefs.getString(KEY_TREE, null)?.let { GuardFolder(app, Uri.parse(it)) }
+    private var folder: GuardFolder? = GuardPrefs.folder(app)
     private var pollJob: Job? = null
 
     init {
@@ -58,6 +70,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                 hasFolder = f != null,
                 folderLabel = docId,
                 termuxPath = docId?.let(GuardParsers::toTermuxPath),
+                termuxAbsolutePath = docId?.let(GuardParsers::toTermuxAbsolutePath),
             )
         }
     }
@@ -73,7 +86,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             showMessage("Permission refusée sur ce dossier")
             return
         }
-        prefs.edit().putString(KEY_TREE, uri.toString()).apply()
+        GuardPrefs.setTreeUri(app, uri)
         folder = GuardFolder(app, uri)
         updateFolderInfo()
         refreshChecks()
@@ -131,6 +144,8 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         val f = folder ?: return
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching { f.respond(id, approve) } }
+            GuardNotifications.cancelRequest(getApplication(), id)
+            _state.update { if (it.focusRequestId == id) it.copy(focusRequestId = null) else it }
             showMessage(
                 when {
                     ok.isFailure -> "Erreur : ${ok.exceptionOrNull()?.message}"
@@ -138,6 +153,59 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
                     else -> "Demande expirée ou déjà traitée"
                 },
             )
+            loadQueue()
+        }
+    }
+
+    fun focusRequest(id: String) = _state.update { it.copy(focusRequestId = id) }
+
+    fun clearFocus() = _state.update { it.copy(focusRequestId = null) }
+
+    fun setWatchEnabled(on: Boolean) {
+        GuardPrefs.setWatchEnabled(getApplication(), on)
+        _state.update { it.copy(watchEnabled = on) }
+    }
+
+    fun openEditor(name: String) {
+        val f = folder ?: return showMessage("Choisissez d'abord un dossier")
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) { runCatching { f.readFile(name) }.getOrNull() }
+            if (text == null) {
+                showMessage("$name absent : lancez d'abord le déploiement")
+            } else {
+                _state.update { it.copy(editor = EditorState(name, text, issuesFor(name, text))) }
+            }
+        }
+    }
+
+    private fun issuesFor(name: String, text: String) =
+        if (name == POLICY) GuardParsers.validatePolicy(text) else emptyList()
+
+    fun updateEditor(text: String) = _state.update { s ->
+        s.copy(editor = s.editor?.let { it.copy(text = text, issues = issuesFor(it.name, text)) })
+    }
+
+    fun closeEditor() = _state.update { it.copy(editor = null) }
+
+    fun saveEditor() {
+        val f = folder ?: return
+        val editor = _state.value.editor ?: return
+        if (editor.issues.any { it.blocking }) return showMessage("Corrigez les erreurs avant d'enregistrer")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { f.writeFile(editor.name, editor.text) } }
+            if (result.isSuccess) {
+                _state.update { it.copy(editor = null, message = "${editor.name} enregistré") }
+            } else {
+                showMessage("Échec : ${result.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun clearAudit() {
+        val f = folder ?: return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { f.clearAudit() } }
+            showMessage(if (result.isSuccess) "Journal vidé" else "Échec : ${result.exceptionOrNull()?.message}")
             loadQueue()
         }
     }
@@ -161,13 +229,14 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun showMessage(text: String) = _state.update { it.copy(message = text) }
+    fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
-    private companion object {
-        const val KEY_TREE = "tree_uri"
-        const val POLL_MS = 2_000L
-        const val MAX_AUDIT = 300
+    companion object {
+        const val POLICY = "policy.conf"
+        const val MEMORY = "AGENT_MEMORY.md"
+        private const val POLL_MS = 2_000L
+        private const val MAX_AUDIT = 300
     }
 }

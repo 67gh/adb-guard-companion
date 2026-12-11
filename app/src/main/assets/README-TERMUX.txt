@@ -1,7 +1,14 @@
 ADB Guard — installation dans Termux
 ====================================
 
-Ces étapes sont manuelles : Android interdit à une application ordinaire
+Méthode rapide : dans l'application, onglet Déploiement, boutons
+« Installer / mettre à jour adb-guard dans Termux » puis « Appairer et
+connecter ». Prérequis une seule fois dans Termux :
+     termux-setup-storage
+     mkdir -p ~/.termux && echo "allow-external-apps = true" >> ~/.termux/termux.properties
+     termux-reload-settings
+
+Méthode manuelle ci-dessous. Ces étapes restent manuelles : Android interdit à une application ordinaire
 d'activer le débogage sans fil ou d'appairer ADB à votre place.
 
 1. Accès au stockage partagé (une seule fois) :

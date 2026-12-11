@@ -24,6 +24,8 @@ data class PendingRequest(
     val command: String,
 )
 
+data class PolicyIssue(val line: Int, val message: String, val blocking: Boolean)
+
 /** Analyse des formats écrits par adb-guard.sh. Code pur, testé sur la JVM. */
 object GuardParsers {
     private val ID_REGEX = Regex("^[A-Za-z0-9-]{1,64}$")
@@ -70,5 +72,39 @@ object GuardParsers {
         if (!treeDocumentId.startsWith("primary:")) return null
         val rel = treeDocumentId.removePrefix("primary:").trim('/')
         return if (rel.isEmpty()) "\$HOME/storage/shared" else "\$HOME/storage/shared/$rel"
+    }
+
+    /** Chemin absolu vu par Termux, utilisable dans les arguments RUN_COMMAND. */
+    fun toTermuxAbsolutePath(treeDocumentId: String): String? =
+        toTermuxPath(treeDocumentId)?.replace("\$HOME", TERMUX_HOME)
+
+    const val TERMUX_HOME = "/data/data/com.termux/files/home"
+
+    private val POLICY_ACTIONS = setOf("ALLOW", "BLOCK", "CONFIRM", "CONFIRM_UI")
+
+    /**
+     * Vérifie policy.conf avec les mêmes règles de découpage qu'adb-guard.sh.
+     * Les regex sont compilées en syntaxe Java : un échec n'est qu'un avertissement,
+     * car bash utilise les expressions régulières étendues POSIX.
+     */
+    fun validatePolicy(text: String): List<PolicyIssue> = buildList {
+        text.lines().forEachIndexed { index, raw ->
+            val line = raw.trimEnd('\r')
+            if (line.isBlank() || line.startsWith("#")) return@forEachIndexed
+            val n = index + 1
+            val space = line.indexOf(' ')
+            if (space <= 0) {
+                add(PolicyIssue(n, "règle sans expression régulière", true))
+                return@forEachIndexed
+            }
+            val action = line.substring(0, space)
+            val regex = line.substring(space + 1)
+            when {
+                action !in POLICY_ACTIONS -> add(PolicyIssue(n, "action inconnue « $action »", true))
+                regex.isBlank() -> add(PolicyIssue(n, "expression régulière vide", true))
+                runCatching { Regex(regex) }.isFailure ->
+                    add(PolicyIssue(n, "expression à vérifier (syntaxe bash différente de Java)", false))
+            }
+        }
     }
 }

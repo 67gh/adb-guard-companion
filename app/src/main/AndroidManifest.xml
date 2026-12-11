@@ -6,6 +6,13 @@
     <!-- Uniquement pour le test de port sur 127.0.0.1. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Notifications de validation et service de surveillance. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Permission définie par Termux : lancer termux-install.sh / termux-pair.sh. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+
     <!-- Visibilité de Termux (Android 11+). -->
     <queries>
         <package android:name="com.termux" />
@@ -18,7 +25,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AdbGuard">
 
-        <!-- Seul composant exporté : obligatoire pour le lanceur. Aucun extra d'intent n'est lu. -->
+        <!-- Seul composant exporté : obligatoire pour le lanceur. Seul extra lu : un identifiant
+             de demande validé, qui ouvre une confirmation sans rien approuver. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -28,5 +36,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".service.GuardWatchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Surveillance locale des demandes de validation de commandes ADB" />
+        </service>
+
+        <receiver
+            android:name=".service.DecisionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

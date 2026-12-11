@@ -23,18 +23,27 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | `adb-guard.sh` | Garde-fou, à copier dans `$PREFIX/bin/adb-guard` |
 | `policy.conf` | Règles (regex), première correspondance gagnante, défaut CONFIRM |
 | `audit.log` | `horodatage⇥STATUT⇥id⇥commande` |
-| `AGENT_MEMORY.md` | Modèle de mémoire pour l'agent |
+| `AGENT_MEMORY.md` | Modèle de mémoire pour l'agent (modifiable dans l'app) |
+| `termux-install.sh` | Copie `adb-guard` dans Termux, installe `android-tools`, règle `ADB_GUARD_DIR` |
+| `termux-pair.sh` | `adb pair` / `adb connect` en `127.0.0.1` avec le port et le code saisis |
 | `pending/`, `responses/` | Demandes et réponses de validation |
+
+## Fonctions
+
+- **Préparation** : checklist (Android, options développeur, ADB, débogage sans fil, Wi-Fi, Termux, batterie, fichiers, journal), raccourcis vers les écrans système, test de port local.
+- **Déploiement** : choix du dossier, écriture des fichiers, éditeurs de `policy.conf` (validé avant enregistrement) et `AGENT_MEMORY.md`, installation dans Termux et appairage ADB lancés via l'API `RUN_COMMAND` de Termux, commandes manuelles en secours.
+- **Validation** : demandes en attente, approbation avec confirmation, refus ; service de surveillance optionnel qui notifie chaque demande même application fermée (action « Refuser » directe, « Examiner… » ouvre la confirmation).
+- **Journal** : `audit.log` filtrable (tout / bloqués / validations), vidage avec confirmation.
 
 ## Ce qui est automatique / manuel
 
-| Automatisé par l'app | Manuel (imposé par Android) |
+| Automatisé par l'app | Manuel (imposé par Android ou Termux) |
 |---|---|
-| Lecture de la version d'Android, du Wi-Fi, de Termux, de son optimisation batterie | Activer le débogage sans fil |
-| Lecture des réglages développeur et ADB (le débogage sans fil quand Android l'autorise, sinon « inconnu ») | `adb pair` avec le code d'association |
-| Ouverture des écrans Options développeur, Wi-Fi, Termux, batterie | `adb connect`, `termux-setup-storage` |
-| Écriture des fichiers dans le dossier partagé | Copie de `adb-guard.sh` dans Termux + `chmod +x` |
-| Approbation ou refus des demandes, lecture du journal | Autoriser Termux à s'afficher par-dessus les autres apps pour que `am start` ouvre la validation en arrière-plan |
+| Checklist, raccourcis vers les écrans système | Activer le débogage sans fil |
+| Écriture et édition des fichiers | Lire le port et le code d'association à l'écran et les saisir |
+| Installation d'`adb-guard` dans Termux (bouton) | Une fois : `termux-setup-storage` et `allow-external-apps = true` |
+| `adb pair` + `adb connect` (bouton, après saisie) | Accorder « Exécuter des commandes dans Termux » et les notifications |
+| Notifications et validation des demandes | Approuver chaque commande sensible |
 
 ## Compiler
 
@@ -53,7 +62,9 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 
 - `adb-guard.sh` est un **garde-fou contre les erreurs d'un agent coopératif**, pas une frontière de sécurité : l'agent tourne avec le même utilisateur Termux, il peut appeler `adb` directement ou écrire lui-même un fichier `responses/<id>.resp`. Une vraie isolation demanderait que la clé ADB et la décision soient hors de portée de l'agent.
 - Le dossier partagé est lisible par les applications ayant accès au stockage. `audit.log` contient les commandes en clair (y compris un éventuel `input text`).
-- La liste des demandes est actualisée toutes les 2 s **uniquement quand l'app est au premier plan** (pas de service en arrière-plan).
+- Sans la surveillance, la liste n'est actualisée que lorsque l'app est ouverte. Avec, un service de premier plan lit le dossier toutes les 2 s (coût batterie modeste ; le SAF ne permet pas de surveillance par événements).
+- L'approbation n'est jamais possible directement depuis la notification ni l'écran verrouillé : elle exige l'app et une confirmation.
+- Le code d'association est transmis à Termux comme argument de commande ; il n'est pas enregistré par l'app.
 - La lecture de l'état du débogage sans fil utilise une clé non publique : si Android la refuse, l'état est affiché « inconnu », jamais supposé.
 - Le test de port indique seulement qu'un service écoute sur `127.0.0.1:<port>`.
 
@@ -61,6 +72,7 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 
 | Composant | État |
 |---|---|
-| `adb-guard.sh` + `policy.conf` | TESTED (14 tests bash, faux `adb`) |
-| Analyse journal / demandes (`GuardParsers`) | IMPLEMENTED, tests JUnit écrits, exécutés en CI |
-| Interface Compose, SAF, checklist, intents | IMPLEMENTED, non testé sur appareil |
+| `adb-guard.sh`, `policy.conf`, `termux-install.sh`, `termux-pair.sh` | TESTED (22 tests bash, faux `adb`) |
+| `GuardParsers` (journal, demandes, chemins, validation de politique) | IMPLEMENTED, tests JUnit exécutés en CI |
+| Interface, SAF, checklist, test de port | IMPLEMENTED, vérifié sur appareil par l'utilisateur (v0.1.0) |
+| Service de surveillance, notifications, RUN_COMMAND, éditeurs (v0.2.0) | IMPLEMENTED, à vérifier sur appareil |

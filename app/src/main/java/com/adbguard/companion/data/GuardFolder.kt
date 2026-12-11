@@ -55,6 +55,8 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
 
         writeText(r, "adb-guard.sh", asset("adb-guard.sh")); log += "adb-guard.sh écrit"
         writeText(r, "README-TERMUX.txt", asset("README-TERMUX.txt")); log += "README-TERMUX.txt écrit"
+        writeText(r, "termux-install.sh", asset("termux-install.sh")); log += "termux-install.sh écrit"
+        writeText(r, "termux-pair.sh", asset("termux-pair.sh")); log += "termux-pair.sh écrit"
 
         if (overwritePolicy || !hasFile("policy.conf")) {
             writeText(r, "policy.conf", asset("policy.conf")); log += "policy.conf écrit"
@@ -93,6 +95,15 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
         val file = root()?.findFile("audit.log") ?: return emptyList()
         return GuardParsers.parseAudit(readText(file, 512_000), max)
     }
+
+    fun readFile(name: String): String? =
+        root()?.findFile(name)?.takeIf { it.isFile }?.let { readText(it, 1_000_000) }
+
+    fun writeFile(name: String, text: String) {
+        writeText(root() ?: throw IOException("Dossier inaccessible"), name, text)
+    }
+
+    fun clearAudit() = writeFile("audit.log", "")
 
     fun auditSize(): Long = root()?.findFile("audit.log")?.length() ?: -1
 }
