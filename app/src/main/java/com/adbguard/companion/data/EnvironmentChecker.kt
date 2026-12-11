@@ -140,6 +140,15 @@ object EnvironmentChecker {
             !folder.isAccessible() -> add(CheckItem("Dossier partagé", CheckState.FAIL, "Accès perdu : choisissez à nouveau le dossier"))
             else -> {
                 add(CheckItem("Dossier partagé", CheckState.OK, folder.treeDocumentId()))
+                val install = runCatching { folder.readStatus("install-status.txt") }.getOrNull()
+                add(
+                    when {
+                        install == null -> CheckItem("adb-guard dans Termux", CheckState.WARN,
+                            "Pas encore installé (onglet Déploiement, étape 3)")
+                        install.ok -> CheckItem("adb-guard dans Termux", CheckState.OK, "Installé (${install.date})")
+                        else -> CheckItem("adb-guard dans Termux", CheckState.FAIL, "${install.detail} (${install.date})")
+                    },
+                )
                 for (name in listOf("adb-guard.sh", "policy.conf", "guard.conf", "AGENT_MEMORY.md")) {
                     val present = folder.hasFile(name)
                     add(CheckItem(name, if (present) CheckState.OK else CheckState.WARN, if (present) "Présent" else "Absent : lancez le déploiement"))

@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,7 +75,9 @@ import com.adbguard.companion.data.AuditStatus
 import com.adbguard.companion.data.Backend
 import com.adbguard.companion.data.CheckItem
 import com.adbguard.companion.data.CheckState
+import com.adbguard.companion.data.GuardParsers
 import com.adbguard.companion.data.PendingRequest
+import com.adbguard.companion.data.ScriptStatus
 import com.adbguard.companion.data.SystemIntents
 import java.time.Instant
 import java.time.ZoneId
@@ -102,6 +105,9 @@ class GuardActions(
     val pairInTermux: (pairPort: String, code: String, connectPort: String) -> Unit,
     val setWatch: (Boolean) -> Unit,
     val rootCheckInTermux: () -> Unit,
+    val selftestInTermux: () -> Unit,
+    val approve: (id: String) -> Unit,
+    val shareText: (String) -> Unit,
 )
 
 @Composable
@@ -145,8 +151,8 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
             when (tab) {
                 0 -> PrepScreen(state, vm, actions.launch, actions.openTermux)
                 1 -> DeployScreen(state, vm, actions)
-                2 -> ValidationScreen(state, vm, actions.setWatch)
-                else -> JournalScreen(state, vm)
+                2 -> ValidationScreen(state, vm, actions)
+                else -> JournalScreen(state, vm, actions.shareText)
             }
         }
     }
@@ -190,6 +196,23 @@ private fun CommandBlock(commands: String, copyLabel: String = "Copier les comma
     OutlinedButton(onClick = { clipboard.setText(AnnotatedString(commands)) }, modifier = Modifier.fillMaxWidth()) {
         Text(copyLabel)
     }
+}
+
+@Composable
+private fun StatusLine(status: ScriptStatus?, none: String) {
+    Text(
+        when {
+            status == null -> none
+            status.ok -> "Dernier résultat : ${status.detail} (${status.date})"
+            else -> "Dernier résultat : ${status.detail} (${status.date})"
+        },
+        color = when {
+            status == null -> MaterialTheme.colorScheme.onSurfaceVariant
+            status.ok -> OkColor
+            else -> MaterialTheme.colorScheme.error
+        },
+        style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 @Composable
@@ -311,6 +334,41 @@ private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) ->
             }
         }
         state.portResult?.let { r -> item { Text(r, style = MaterialTheme.typography.bodySmall) } }
+        item { AboutCard() }
+    }
+}
+
+@Composable
+private fun AboutCard() {
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+    }
+    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("À propos", style = MaterialTheme.typography.titleMedium)
+            Text("ADB Guard Companion $version", fontWeight = FontWeight.SemiBold)
+            Text(
+                "Tableau de bord, déploiement et validation humaine pour un agent local qui pilote l'appareil " +
+                    "depuis Termux, par ADB sans fil en 127.0.0.1 ou par su (mode root).",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text("Ordre d'installation", fontWeight = FontWeight.SemiBold)
+            Text(
+                "1. Prérequis Termux (Premiers pas, ci-dessus) et affichage par-dessus les autres applications.\n" +
+                    "2. Onglet Déploiement : mode, dossier, Déployer, Installer dans Termux.\n" +
+                    "3. Appairage (mode ADB) ou test du root (mode root).\n" +
+                    "4. Auto-test, puis activer la surveillance dans l'onglet Validation.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text("Limites", fontWeight = FontWeight.SemiBold)
+            Text(
+                "adb-guard protège contre les erreurs d'un agent coopératif, pas contre un programme malveillant : " +
+                    "tout processus Termux peut appeler adb ou su directement. Le journal est en clair dans le " +
+                    "stockage partagé. Codes de sortie : 3 bloqué, 4 refusé, 5 délai expiré, 6 non pris en charge (root).",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 
@@ -412,6 +470,8 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
         Button(onClick = actions.installInTermux, enabled = canUseTermux, modifier = Modifier.fillMaxWidth()) {
             Text("Installer / mettre à jour adb-guard dans Termux")
         }
+        StatusLine(state.installStatus, "Aucune installation enregistrée. Après le bouton, Termux affiche le résultat " +
+            "et attend Entrée ; revenez ici pour le voir.")
 
         if (rootMode) {
             SectionTitle("4. Vérification du root")
@@ -452,7 +512,19 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
                 enabled = canUseTermux && pairReady,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (pairPort.isEmpty()) "Connecter" else "Appairer et connecter") }
+            StatusLine(state.pairStatus, "Aucun appairage enregistré.")
         }
+
+        SectionTitle("5. Auto-test de bout en bout")
+        Text(
+            "Lance dans Termux « adb-guard devices » puis une commande soumise à validation : " +
+                "approuvez-la (ou refusez-la) ici quand elle apparaît.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Button(onClick = actions.selftestInTermux, enabled = canUseTermux, modifier = Modifier.fillMaxWidth()) {
+            Text("Lancer l'auto-test")
+        }
+        StatusLine(state.selftestStatus, "Auto-test jamais lancé.")
 
         SectionTitle("Commandes manuelles (alternative)")
         CommandBlock(commands)
@@ -472,7 +544,7 @@ private fun statusLabel(s: AuditStatus): String = when (s) {
 }
 
 @Composable
-private fun ValidationScreen(state: UiState, vm: GuardViewModel, setWatch: (Boolean) -> Unit) {
+private fun ValidationScreen(state: UiState, vm: GuardViewModel, actions: GuardActions) {
     var toApprove by remember { mutableStateOf<PendingRequest?>(null) }
 
     // Ouverture depuis une notification : confirmation explicite de la demande ciblée.
@@ -497,7 +569,33 @@ private fun ValidationScreen(state: UiState, vm: GuardViewModel, setWatch: (Bool
                     Text("Notification pour chaque demande, même application fermée",
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = state.watchEnabled, onCheckedChange = setWatch)
+                Switch(checked = state.watchEnabled, onCheckedChange = actions.setWatch)
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Authentification pour approuver", fontWeight = FontWeight.SemiBold)
+                    Text("Empreinte, visage ou code de l'appareil avant chaque approbation",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = state.requireAuth, onCheckedChange = { vm.setRequireAuth(it) })
+            }
+        }
+        item {
+            Column {
+                Text("Délai de validation", fontWeight = FontWeight.SemiBold)
+                Text("Sans réponse dans ce délai, la commande est refusée (écrit dans guard.conf).",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GuardParsers.TIMEOUT_CHOICES.forEach { t ->
+                        FilterChip(
+                            selected = state.timeoutSeconds == t,
+                            onClick = { vm.setTimeout(t) },
+                            label = { Text(if (t < 60) "${t}s" else "${t / 60}min") },
+                        )
+                    }
+                }
             }
         }
         if (state.pending.isEmpty()) {
@@ -523,7 +621,7 @@ private fun ValidationScreen(state: UiState, vm: GuardViewModel, setWatch: (Bool
             onDismissRequest = { toApprove = null },
             title = { Text("Exécuter cette commande ?") },
             text = { Text("adb ${req.command}", fontFamily = Mono) },
-            confirmButton = { TextButton(onClick = { vm.respond(req.id, true); toApprove = null }) { Text("Approuver") } },
+            confirmButton = { TextButton(onClick = { actions.approve(req.id); toApprove = null }) { Text("Approuver") } },
             dismissButton = { TextButton(onClick = { toApprove = null }) { Text("Annuler") } },
         )
     }
@@ -539,8 +637,12 @@ private fun auditColor(s: AuditStatus): Color = when (s) {
     AuditStatus.UNKNOWN -> MaterialTheme.colorScheme.outline
 }
 
+/** Journal au format d'origine (tabulations), du plus ancien au plus récent. */
+private fun exportText(entries: List<AuditEntry>): String =
+    entries.asReversed().joinToString("\n") { "${it.timestamp}\t${it.rawStatus}\t${it.id}\tadb ${it.command}" }
+
 @Composable
-private fun JournalScreen(state: UiState, vm: GuardViewModel) {
+private fun JournalScreen(state: UiState, vm: GuardViewModel, shareText: (String) -> Unit) {
     var filter by rememberSaveable { mutableStateOf(JournalFilter.ALL) }
     var confirmClear by remember { mutableStateOf(false) }
     val entries: List<AuditEntry> = when (filter) {
@@ -556,7 +658,16 @@ private fun JournalScreen(state: UiState, vm: GuardViewModel) {
                 JournalFilter.entries.forEach { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
                 }
-                Spacer(Modifier.weight(1f))
+            }
+        }
+        item {
+            val allowed = state.audit.count { it.status == AuditStatus.ALLOWED || it.status == AuditStatus.APPROVED }
+            val blocked = state.audit.count { it.status == AuditStatus.BLOCKED || it.status == AuditStatus.DENIED }
+            val asked = state.audit.count { it.status == AuditStatus.REQUIRE_CONFIRM || it.status == AuditStatus.CONFIRM_UI }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("$allowed exécutées · $blocked bloquées/refusées · $asked demandes",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = { shareText(exportText(entries)) }, enabled = entries.isNotEmpty()) { Text("Exporter") }
                 TextButton(onClick = { confirmClear = true }, enabled = state.audit.isNotEmpty()) { Text("Vider") }
             }
         }

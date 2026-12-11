@@ -26,6 +26,7 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | `AGENT_MEMORY.md` | Modèle de mémoire pour l'agent (modifiable dans l'app) |
 | `termux-install.sh` | Copie `adb-guard` dans Termux, installe `android-tools`, règle `ADB_GUARD_DIR` |
 | `guard.conf` | Mode (`BACKEND=adb` ou `root`) et utilisateur root, écrit par l'app |
+| `termux-selftest.sh` | Auto-test de bout en bout, écrit `selftest-status.txt` |
 | `termux-root-check.sh` | Teste `su` dans Termux, écrit `root-check.txt` |
 | `termux-pair.sh` | `adb pair` / `adb connect` en `127.0.0.1` avec le port et le code saisis |
 | `pending/`, `responses/` | Demandes et réponses de validation |
@@ -58,8 +59,10 @@ Sans `allow-external-apps`, Termux refuse les boutons de l'app avec l'erreur « 
 
 - **Préparation** : checklist (Android, options développeur, ADB, débogage sans fil, Wi-Fi, Termux, batterie, fichiers, journal), raccourcis vers les écrans système, test de port local.
 - **Déploiement** : choix du dossier, écriture des fichiers, éditeurs de `policy.conf` (validé avant enregistrement) et `AGENT_MEMORY.md`, installation dans Termux et appairage ADB lancés via l'API `RUN_COMMAND` de Termux, commandes manuelles en secours.
-- **Validation** : demandes en attente, approbation avec confirmation, refus ; service de surveillance optionnel qui notifie chaque demande même application fermée (action « Refuser » directe, « Examiner… » ouvre la confirmation).
-- **Journal** : `audit.log` filtrable (tout / bloqués / validations), vidage avec confirmation.
+- **Validation** : demandes en attente ; approbation avec confirmation puis authentification de l'appareil (empreinte, visage ou code, désactivable) ; refus direct ; délai de validation réglable (30 s à 10 min) ; surveillance en arrière-plan avec notifications, relancée après redémarrage.
+- **Auto-test** : un bouton exécute dans Termux `adb-guard devices` puis une commande soumise à validation, et affiche le résultat dans l'app.
+- **Journal** : `audit.log` filtrable, compteurs, export (partage texte), vidage avec confirmation ; rotation automatique au-delà de 1 Mo (`audit.log.1`).
+- **À propos** : version, ordre d'installation, limites et codes de sortie, dans l'onglet Préparation.
 
 ## Ce qui est automatique / manuel
 
@@ -98,8 +101,10 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 
 | Composant | État |
 |---|---|
-| `adb-guard.sh`, `policy.conf`, `termux-install.sh`, `termux-pair.sh` | TESTED (37 tests bash avec faux `adb`, `su` et `pm`, dont 15 pour le mode root) |
+| `adb-guard.sh`, `policy.conf`, `termux-install.sh`, `termux-pair.sh` | TESTED (45 tests bash avec faux `adb`, `su` et `pm` : politique, validation, mode root, délai, rotation, installation, appairage, auto-test) |
 | `GuardParsers` (journal, demandes, chemins, validation de politique) | IMPLEMENTED, tests JUnit exécutés en CI |
 | Interface, SAF, checklist, test de port | IMPLEMENTED, vérifié sur appareil par l'utilisateur (v0.1.0) |
 | Service de surveillance, notifications, RUN_COMMAND, éditeurs (v0.2.x) | IMPLEMENTED, à vérifier sur appareil |
-| Mode root : sélection, guard.conf, test root, checklist (v0.3.0) | IMPLEMENTED, à vérifier sur appareil rooté |
+| Mode root : sélection, guard.conf, test root, checklist | IMPLEMENTED, test root vérifié sur appareil par l'utilisateur |
+| Installation dans Termux via RUN_COMMAND | IMPLEMENTED, vérifié sur appareil par l'utilisateur |
+| Authentification, redémarrage, délai, auto-test, export (v1.0.0) | IMPLEMENTED, à vérifier sur appareil |

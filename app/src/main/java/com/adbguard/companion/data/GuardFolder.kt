@@ -58,6 +58,7 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
         writeText(r, "termux-install.sh", asset("termux-install.sh")); log += "termux-install.sh écrit"
         writeText(r, "termux-pair.sh", asset("termux-pair.sh")); log += "termux-pair.sh écrit"
         writeText(r, "termux-root-check.sh", asset("termux-root-check.sh")); log += "termux-root-check.sh écrit"
+        writeText(r, "termux-selftest.sh", asset("termux-selftest.sh")); log += "termux-selftest.sh écrit"
         writeText(r, "guard.conf", guardConf); log += "guard.conf écrit"
 
         if (overwritePolicy || !hasFile("policy.conf")) {
@@ -104,6 +105,8 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
     fun writeFile(name: String, text: String) {
         writeText(root() ?: throw IOException("Dossier inaccessible"), name, text)
     }
+
+    fun readStatus(name: String): ScriptStatus? = readFile(name)?.let(GuardParsers::parseScriptStatus)
 
     fun readRootCheck(): RootCheck? = readFile("root-check.txt")?.let(GuardParsers::parseRootCheck)
 

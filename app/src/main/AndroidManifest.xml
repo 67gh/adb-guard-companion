@@ -9,6 +9,8 @@
     <!-- Notifications de validation et service de surveillance. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Relancer la surveillance après redémarrage, si elle était activée. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Permission définie par Termux : lancer termux-install.sh / termux-pair.sh. -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
@@ -54,5 +56,14 @@
         <receiver
             android:name=".service.DecisionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

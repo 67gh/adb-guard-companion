@@ -6,12 +6,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import com.adbguard.companion.data.EnvironmentChecker
 import com.adbguard.companion.data.GuardParsers
 import com.adbguard.companion.data.SystemIntents
@@ -21,7 +23,8 @@ import com.adbguard.companion.ui.GuardActions
 import com.adbguard.companion.ui.GuardApp
 import com.adbguard.companion.ui.GuardTheme
 
-class MainActivity : ComponentActivity() {
+/** FragmentActivity (sous-classe de ComponentActivity) : requise par BiometricPrompt. */
+class MainActivity : FragmentActivity() {
     private val vm: GuardViewModel by viewModels()
     private var afterTermuxGrant: (() -> Unit)? = null
 
@@ -52,6 +55,9 @@ class MainActivity : ComponentActivity() {
             installInTermux = ::installInTermux,
             pairInTermux = ::pairInTermux,
             rootCheckInTermux = ::rootCheckInTermux,
+            selftestInTermux = ::selftestInTermux,
+            approve = ::approve,
+            shareText = ::shareText,
             setWatch = ::setWatch,
         )
         setContent { GuardTheme { GuardApp(vm, actions) } }
@@ -111,7 +117,7 @@ class MainActivity : ComponentActivity() {
             ?: return vm.showMessage("Choisissez un dossier du stockage interne")
         withTermuxPermission {
             TermuxBridge.runScript(this, "$dir/$script", args(dir))
-                .onSuccess { vm.showMessage("Envoyé à Termux. Erreur « allow-external-apps » ? Voir Premiers pas.") }
+                .onSuccess { vm.showMessage("Commande envoyée : le résultat s’affiche dans Termux") }
                 .onFailure { vm.showMessage("Termux : ${it.message}") }
         }
     }
@@ -122,6 +128,52 @@ class MainActivity : ComponentActivity() {
         runTermuxScript("termux-pair.sh") {
             listOf(pairPort.ifBlank { "-" }, code.ifBlank { "-" }) + listOfNotNull(connectPort.ifBlank { null })
         }
+
+    private fun selftestInTermux() = runTermuxScript("termux-selftest.sh") { dir -> listOf(dir) }
+
+    /**
+     * Approbation : authentification de l'appareil (empreinte, visage ou code) si l'option est active.
+     * Sans verrouillage d'écran configuré, l'approbation est refusée plutôt que contournée en silence.
+     */
+    private fun approve(id: String) {
+        if (!vm.state.value.requireAuth) {
+            vm.respond(id, true)
+            return
+        }
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (BiometricManager.from(this).canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            vm.showMessage("Aucun verrouillage d'écran : définissez-en un, ou désactivez l'authentification (onglet Validation)")
+            return
+        }
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    vm.respond(id, true)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    vm.showMessage("Approbation annulée : $errString")
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Approuver la commande ADB")
+            .setSubtitle("Confirmez votre identité")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun shareText(text: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Journal ADB Guard")
+            .putExtra(Intent.EXTRA_TEXT, text)
+        launchSafely(Intent.createChooser(send, "Exporter le journal"))
+    }
 
     private fun rootCheckInTermux() = runTermuxScript("termux-root-check.sh") { dir -> listOf(dir) }
 

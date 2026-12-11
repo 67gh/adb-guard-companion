@@ -15,6 +15,7 @@ import com.adbguard.companion.data.GuardPrefs
 import com.adbguard.companion.data.PendingRequest
 import com.adbguard.companion.data.PolicyIssue
 import com.adbguard.companion.data.RootCheck
+import com.adbguard.companion.data.ScriptStatus
 import com.adbguard.companion.service.GuardNotifications
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,10 +51,23 @@ data class UiState(
     val backend: Backend = Backend.ADB,
     val rootUid: Int = 2000,
     val rootCheck: RootCheck? = null,
+    val installStatus: ScriptStatus? = null,
+    val pairStatus: ScriptStatus? = null,
+    val selftestStatus: ScriptStatus? = null,
+    val timeoutSeconds: Int = 120,
+    val requireAuth: Boolean = true,
     val focusRequestId: String? = null,
     val editor: EditorState? = null,
     val busy: Boolean = false,
     val message: String? = null,
+)
+
+private class Loaded(
+    val checks: List<CheckItem>,
+    val rootCheck: RootCheck?,
+    val install: ScriptStatus?,
+    val pair: ScriptStatus?,
+    val selftest: ScriptStatus?,
 )
 
 class GuardViewModel(app: Application) : AndroidViewModel(app) {
@@ -62,6 +76,8 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             watchEnabled = GuardPrefs.watchEnabled(app),
             backend = GuardPrefs.backend(app),
             rootUid = GuardPrefs.rootUid(app),
+            timeoutSeconds = GuardPrefs.timeout(app),
+            requireAuth = GuardPrefs.requireAuth(app),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -107,11 +123,22 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val s = _state.value
             val f = folder
-            val (rootCheck, items) = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 val rc = f?.let { runCatching { it.readRootCheck() }.getOrNull() }
-                rc to EnvironmentChecker.run(getApplication(), f, s.backend, rc)
+                val install = f?.let { runCatching { it.readStatus("install-status.txt") }.getOrNull() }
+                val pair = f?.let { runCatching { it.readStatus("pair-status.txt") }.getOrNull() }
+                val selftest = f?.let { runCatching { it.readStatus("selftest-status.txt") }.getOrNull() }
+                Loaded(EnvironmentChecker.run(getApplication(), f, s.backend, rc), rc, install, pair, selftest)
             }
-            _state.update { it.copy(checks = items, rootCheck = rootCheck) }
+            _state.update {
+                it.copy(
+                    checks = loaded.checks,
+                    rootCheck = loaded.rootCheck,
+                    installStatus = loaded.install,
+                    pairStatus = loaded.pair,
+                    selftestStatus = loaded.selftest,
+                )
+            }
         }
     }
 
@@ -173,14 +200,16 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun guardConf(): String = _state.value.let { GuardParsers.buildGuardConf(it.backend, it.rootUid) }
+    private fun guardConf(): String =
+        _state.value.let { GuardParsers.buildGuardConf(it.backend, it.rootUid, it.timeoutSeconds) }
 
-    /** Enregistre le mode et met à jour guard.conf immédiatement si le dossier est choisi. */
-    private fun applyMode(backend: Backend, rootUid: Int) {
+    /** Enregistre la configuration et met à jour guard.conf immédiatement si le dossier est choisi. */
+    private fun applyConfig(backend: Backend, rootUid: Int, timeout: Int) {
         val app = getApplication<Application>()
         GuardPrefs.setBackend(app, backend)
         GuardPrefs.setRootUid(app, rootUid)
-        _state.update { it.copy(backend = backend, rootUid = rootUid) }
+        GuardPrefs.setTimeout(app, timeout)
+        _state.update { it.copy(backend = backend, rootUid = rootUid, timeoutSeconds = timeout) }
         val f = folder
         viewModelScope.launch {
             if (f != null) {
@@ -191,9 +220,16 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setBackend(backend: Backend) = applyMode(backend, _state.value.rootUid)
+    fun setBackend(backend: Backend) = _state.value.let { applyConfig(backend, it.rootUid, it.timeoutSeconds) }
 
-    fun setRootUid(uid: Int) = applyMode(_state.value.backend, uid)
+    fun setRootUid(uid: Int) = _state.value.let { applyConfig(it.backend, uid, it.timeoutSeconds) }
+
+    fun setTimeout(seconds: Int) = _state.value.let { applyConfig(it.backend, it.rootUid, seconds) }
+
+    fun setRequireAuth(on: Boolean) {
+        GuardPrefs.setRequireAuth(getApplication(), on)
+        _state.update { it.copy(requireAuth = on) }
+    }
 
     fun focusRequest(id: String) = _state.update { it.copy(focusRequestId = id) }
 

@@ -29,4 +29,8 @@ fi
 
 echo "Résultat : root=$ROOT, utilisateur shell (2000)=$SHELLUID"
 [ "$SHELLUID" = ok ] || [ "$ROOT" != ok ] || echo "Conseil : votre su ne gère pas l'uid 2000, choisissez « root complet (uid 0) » dans l'application."
+if [ -t 0 ] && [ -z "${ADB_GUARD_NO_PAUSE:-}" ]; then
+  echo
+  read -r -p "Appuyez sur Entrée pour fermer... " _
+fi
 [ "$ROOT" = ok ]

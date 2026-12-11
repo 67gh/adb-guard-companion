@@ -97,9 +97,10 @@ class GuardParsersTest {
     @Test
     fun guardConfForRootModes() {
         assertEquals(
-            "# Écrit par ADB Guard Companion\nBACKEND=root\nROOT_UID=2000\nSU_BIN=su\n",
+            "# Écrit par ADB Guard Companion\nBACKEND=root\nROOT_UID=2000\nSU_BIN=su\nTIMEOUT=120\nAUDIT_MAX_KB=1024\n",
             GuardParsers.buildGuardConf(Backend.ROOT, 2000),
         )
+        assertTrue(GuardParsers.buildGuardConf(Backend.ADB, 2000, 99999).contains("TIMEOUT=3600"))
         assertTrue(GuardParsers.buildGuardConf(Backend.ADB, 0).contains("BACKEND=adb\nROOT_UID=0\n"))
         // Toute valeur autre que 0 retombe sur l'utilisateur shell.
         assertTrue(GuardParsers.buildGuardConf(Backend.ROOT, 1234).contains("ROOT_UID=2000"))
@@ -117,5 +118,13 @@ class GuardParsersTest {
     @Test
     fun unsupportedStatusIsKnown() {
         assertEquals(AuditStatus.UNSUPPORTED, GuardParsers.parseAuditLine("t\tUNSUPPORTED\tid\treverse")!!.status)
+    }
+
+    @Test
+    fun parsesScriptStatus() {
+        val s = GuardParsers.parseScriptStatus("STATUS=fail\nDATE=d\nDETAIL=ERREUR : copie impossible\n")!!
+        assertFalse(s.ok)
+        assertEquals("ERREUR : copie impossible", s.detail)
+        assertNull(GuardParsers.parseScriptStatus(""))
     }
 }

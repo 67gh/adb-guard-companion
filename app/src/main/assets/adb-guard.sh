@@ -19,7 +19,6 @@ POLICY="$GUARD_DIR/policy.conf"
 AUDIT="$GUARD_DIR/audit.log"
 PENDING_DIR="$GUARD_DIR/pending"
 RESP_DIR="$GUARD_DIR/responses"
-TIMEOUT="${ADB_GUARD_TIMEOUT:-120}"
 ADB_BIN="${ADB_GUARD_ADB:-adb}"
 COMPANION="com.adbguard.companion/.MainActivity"
 
@@ -27,6 +26,8 @@ COMPANION="com.adbguard.companion/.MainActivity"
 BACKEND=adb
 ROOT_UID=2000
 SU_BIN=su
+CONF_TIMEOUT=120
+AUDIT_MAX_KB=1024
 if [ -f "$GUARD_DIR/guard.conf" ]; then
   while IFS='=' read -r key value || [ -n "$key" ]; do
     value="${value%$'\r'}"
@@ -34,11 +35,14 @@ if [ -f "$GUARD_DIR/guard.conf" ]; then
       BACKEND) case "$value" in adb|root) BACKEND="$value" ;; esac ;;
       ROOT_UID) [[ "$value" =~ ^[0-9]{1,5}$ ]] && ROOT_UID="$value" ;;
       SU_BIN) [[ "$value" =~ ^[A-Za-z0-9/._-]+$ ]] && SU_BIN="$value" ;;
+      TIMEOUT) [[ "$value" =~ ^[0-9]{1,4}$ ]] && [ "$value" -ge 5 ] && [ "$value" -le 3600 ] && CONF_TIMEOUT="$value" ;;
+      AUDIT_MAX_KB) [[ "$value" =~ ^[0-9]{1,6}$ ]] && [ "$value" -ge 16 ] && AUDIT_MAX_KB="$value" ;;
     esac
   done < "$GUARD_DIR/guard.conf"
 fi
 BACKEND="${ADB_GUARD_BACKEND:-$BACKEND}"
 SU_BIN="${ADB_GUARD_SU:-$SU_BIN}"
+TIMEOUT="${ADB_GUARD_TIMEOUT:-$CONF_TIMEOUT}"
 
 if [ "$#" -eq 0 ]; then
   echo "usage: adb-guard <arguments adb...>" >&2
@@ -54,7 +58,16 @@ mkdir -p "$PENDING_DIR" "$RESP_DIR" || exit 2
 CMD="$(printf '%s' "$*" | tr '\t\r\n' '   ')"
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-log() { printf '%s\t%s\t%s\t%s\n' "$(now)" "$1" "$2" "$CMD" >> "$AUDIT"; }
+# Rotation simple : au-delà de AUDIT_MAX_KB, audit.log devient audit.log.1 (une seule archive).
+rotate_audit() {
+  [ -f "$AUDIT" ] || return 0
+  local size
+  size="$(wc -c < "$AUDIT" 2>/dev/null | tr -d ' ')"
+  if [ -n "$size" ] && [ "$size" -gt $((AUDIT_MAX_KB * 1024)) ]; then
+    mv -f "$AUDIT" "$AUDIT.1" 2>/dev/null || true
+  fi
+}
+log() { rotate_audit; printf '%s\t%s\t%s\t%s\n' "$(now)" "$1" "$2" "$CMD" >> "$AUDIT"; }
 
 # Exécute une chaîne via su avec l'utilisateur choisi.
 su_run() {

@@ -30,6 +30,9 @@ enum class Backend { ADB, ROOT }
 /** Résultat de termux-root-check.sh (root-check.txt). null = non testé. */
 data class RootCheck(val root: Boolean, val shellUid: Boolean, val date: String, val detail: String)
 
+/** Résultat écrit par termux-install.sh (install-status.txt) ou termux-pair.sh (pair-status.txt). */
+data class ScriptStatus(val ok: Boolean, val date: String, val detail: String)
+
 data class PolicyIssue(val line: Int, val message: String, val blocking: Boolean)
 
 /** Analyse des formats écrits par adb-guard.sh. Code pur, testé sur la JVM. */
@@ -79,9 +82,20 @@ object GuardParsers {
     }.toMap()
 
     /** Contenu de guard.conf lu par adb-guard.sh. Seules des valeurs fixes sont écrites. */
-    fun buildGuardConf(backend: Backend, rootUid: Int): String {
+    val TIMEOUT_CHOICES = listOf(30, 60, 120, 300, 600)
+
+    fun buildGuardConf(backend: Backend, rootUid: Int, timeoutSeconds: Int = 120): String {
         val uid = if (rootUid == 0) 0 else 2000
-        return "# Écrit par ADB Guard Companion\nBACKEND=${if (backend == Backend.ROOT) "root" else "adb"}\nROOT_UID=$uid\nSU_BIN=su\n"
+        val timeout = timeoutSeconds.coerceIn(5, 3600)
+        return "# Écrit par ADB Guard Companion\n" +
+            "BACKEND=${if (backend == Backend.ROOT) "root" else "adb"}\n" +
+            "ROOT_UID=$uid\nSU_BIN=su\nTIMEOUT=$timeout\nAUDIT_MAX_KB=1024\n"
+    }
+
+    fun parseScriptStatus(text: String): ScriptStatus? {
+        val map = keyValues(text)
+        val status = map["STATUS"] ?: return null
+        return ScriptStatus(status == "ok", map["DATE"].orEmpty(), map["DETAIL"].orEmpty())
     }
 
     fun parseRootCheck(text: String): RootCheck? {

@@ -8,7 +8,7 @@ trap 'rm -rf "$WORK"' EXIT
 D="$WORK/guard"; mkdir -p "$D"
 cp "$ROOT/app/src/main/assets/policy.conf" "$D/policy.conf"
 printf '#!/usr/bin/env bash\necho "FAKE_ADB $*"\n' > "$WORK/adb"; chmod +x "$WORK/adb"
-export ADB_GUARD_DIR="$D" ADB_GUARD_ADB="$WORK/adb" ADB_GUARD_NO_LAUNCH=1
+export ADB_GUARD_DIR="$D" ADB_GUARD_ADB="$WORK/adb" ADB_GUARD_NO_LAUNCH=1 ADB_GUARD_NO_PAUSE=1
 PASS=0; FAIL=0
 
 responder() { # $1 = APPROVE|DENY
@@ -51,6 +51,7 @@ cp "$SCRIPT" "$D/adb-guard.sh"
 PATH="$WORK:$PATH" ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$RC" bash "$INST" "$D" >/dev/null 2>&1
 c=$?
 [ "$c" = 0 ] && [ -x "$BIN/adb-guard" ] && grep -q "^export ADB_GUARD_DIR=\"$D\"$" "$RC" && PASS=$((PASS+1)) && echo "OK   install" || { FAIL=$((FAIL+1)); echo "FAIL install ($c)"; }
+grep -qx STATUS=ok "$D/install-status.txt" && PASS=$((PASS+1)) && echo "OK   install-status.txt écrit" || { FAIL=$((FAIL+1)); echo "FAIL install-status"; }
 PATH="$WORK:$PATH" ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$RC" bash "$INST" "$D" >/dev/null 2>&1
 [ "$(grep -c ADB_GUARD_DIR "$RC")" = 1 ] && PASS=$((PASS+1)) && echo "OK   install idempotente" || { FAIL=$((FAIL+1)); echo "FAIL install répétée"; }
 ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$RC" bash "$INST" "$WORK/vide" >/dev/null 2>&1
@@ -67,9 +68,11 @@ case "$1" in
 esac
 FAKE
 chmod +x "$WORK/adbpair"
+cp "$PAIR" "$D/termux-pair.sh"; PAIR="$D/termux-pair.sh"
 pr() { ADB_GUARD_ADB="$WORK/adbpair" bash "$PAIR" "$@" >/dev/null 2>&1; echo $?; }
 [ "$(pr 37000 123456 41000)" = 0 ] && PASS=$((PASS+1)) && echo "OK   appairage + connexion" || { FAIL=$((FAIL+1)); echo "FAIL appairage"; }
 [ "$(pr 37000 999999)" = 1 ] && PASS=$((PASS+1)) && echo "OK   mauvais code -> échec" || { FAIL=$((FAIL+1)); echo "FAIL mauvais code"; }
+grep -qx STATUS=fail "$D/pair-status.txt" && ! grep -q 999999 "$D/pair-status.txt" && PASS=$((PASS+1)) && echo "OK   pair-status.txt sans le code" || { FAIL=$((FAIL+1)); echo "FAIL pair-status"; }
 [ "$(pr 37000 12ab56)" = 2 ] && PASS=$((PASS+1)) && echo "OK   code invalide refusé" || { FAIL=$((FAIL+1)); echo "FAIL code invalide"; }
 [ "$(pr 99999 123456)" = 2 ] && PASS=$((PASS+1)) && echo "OK   port invalide refusé" || { FAIL=$((FAIL+1)); echo "FAIL port invalide"; }
 [ "$(pr - - 41000)" = 0 ] && PASS=$((PASS+1)) && echo "OK   connexion seule" || { FAIL=$((FAIL+1)); echo "FAIL connexion seule"; }
@@ -139,6 +142,35 @@ bash "$RC_SCRIPT" "$R" >/dev/null 2>&1; c=$?
 cp "$SCRIPT" "$R/adb-guard.sh"; printf 'BACKEND=root\n' > "$R/guard.conf"
 PATH="/usr/bin:/bin" ADB_GUARD_BIN_DIR="$BIN" ADB_GUARD_RC="$WORK/rc2" bash "$INST" "$R" >/dev/null 2>&1
 [ "$?" = 0 ] && okk "install en mode root sans adb" || kko "install root"
+
+# --- Délai et rotation via guard.conf ---
+T="$WORK/conf"; mkdir -p "$T"; printf 'TIMEOUT=7\nAUDIT_MAX_KB=16\n' > "$T/guard.conf"
+head -c 20000 /dev/zero | tr '\0' 'x' > "$T/audit.log"
+start=$(date +%s); ADB_GUARD_DIR="$T" bash "$SCRIPT" shell ls >/dev/null 2>&1; c=$?; el=$(( $(date +%s) - start ))
+[ "$c" = 5 ] && [ "$el" -ge 6 ] && [ "$el" -le 10 ] && okk "TIMEOUT de guard.conf appliqué (${el}s)" || kko "timeout conf ($c, ${el}s)"
+[ -f "$T/audit.log.1" ] && [ "$(wc -l < "$T/audit.log")" -le 2 ] && okk "rotation du journal" || kko "rotation"
+printf 'TIMEOUT=1\n' > "$T/guard.conf"
+ADB_GUARD_DIR="$T" bash "$SCRIPT" shell ls >/dev/null 2>&1 &
+gp=$!; sleep 1.5
+grep -qx timeout=120 "$T"/pending/*.req 2>/dev/null && okk "TIMEOUT hors bornes ignoré (120 par défaut)" || kko "timeout bornes"
+for f in "$T"/pending/*.req; do echo DENY > "$T/responses/$(basename "$f" .req).resp"; done; wait $gp
+
+# --- termux-selftest.sh (de bout en bout, faux adb) ---
+ST="$ROOT/app/src/main/assets/termux-selftest.sh"
+S2="$WORK/self"; mkdir -p "$S2"; cp "$ROOT/app/src/main/assets/policy.conf" "$S2/"
+printf '#!/usr/bin/env bash\ncase "$1" in devices) printf "List of devices attached\\n127.0.0.1:41000\\tdevice\\n\\n";; shell) shift; echo "$*";; esac\n' > "$WORK/adbself"
+chmod +x "$WORK/adbself"
+printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$SCRIPT" > "$WORK/adb-guard"; chmod +x "$WORK/adb-guard"
+respond_in() { for _ in $(seq 1 100); do for f in "$1"/pending/*.req; do [ -f "$f" ] || continue; echo "$2" > "$1/responses/$(basename "$f" .req).resp"; return; done; sleep 0.1; done; }
+respond_in "$S2" APPROVE &
+PATH="$WORK:$PATH" ADB_GUARD_ADB="$WORK/adbself" ADB_GUARD_TIMEOUT=10 bash "$ST" "$S2" >/dev/null 2>&1; c=$?; wait
+[ "$c" = 0 ] && grep -qx STATUS=ok "$S2/selftest-status.txt" && okk "auto-test : approuvé" || kko "auto-test approuvé ($c)"
+respond_in "$S2" DENY &
+PATH="$WORK:$PATH" ADB_GUARD_ADB="$WORK/adbself" ADB_GUARD_TIMEOUT=10 bash "$ST" "$S2" >/dev/null 2>&1; c=$?; wait
+[ "$c" = 0 ] && grep -q "refusée" "$S2/selftest-status.txt" && okk "auto-test : refus reconnu" || kko "auto-test refus ($c)"
+printf '#!/usr/bin/env bash\necho "List of devices attached"\n' > "$WORK/adbnone"; chmod +x "$WORK/adbnone"
+PATH="$WORK:$PATH" ADB_GUARD_ADB="$WORK/adbnone" bash "$ST" "$S2" >/dev/null 2>&1; c=$?
+[ "$c" = 1 ] && grep -q "aucun appareil" "$S2/selftest-status.txt" && okk "auto-test : aucun appareil détecté" || kko "auto-test sans appareil ($c)"
 
 echo "Résultat : $PASS réussis, $FAIL échoués"
 [ "$FAIL" -eq 0 ]
