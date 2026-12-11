@@ -1,0 +1,67 @@
+package com.adbguard.companion.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GuardParsersTest {
+    @Test
+    fun parsesAuditLineWithTabsInCommandLimit() {
+        val e = GuardParsers.parseAuditLine("2026-12-10T19:00:00Z\tBLOCKED\t1-2-3\tshell reboot")!!
+        assertEquals(AuditStatus.BLOCKED, e.status)
+        assertEquals("1-2-3", e.id)
+        assertEquals("shell reboot", e.command)
+    }
+
+    @Test
+    fun rejectsMalformedAuditLine() {
+        assertNull(GuardParsers.parseAuditLine("pas un journal"))
+    }
+
+    @Test
+    fun auditIsNewestFirstAndLimited() {
+        val text = (1..5).joinToString("\n") { "t$it\tALLOWED\tid$it\tdevices" } + "\n"
+        val list = GuardParsers.parseAudit(text, 3)
+        assertEquals(listOf("id5", "id4", "id3"), list.map { it.id })
+    }
+
+    @Test
+    fun unknownStatusIsKeptRaw() {
+        val e = GuardParsers.parseAuditLine("t\tWEIRD\tx\tc")!!
+        assertEquals(AuditStatus.UNKNOWN, e.status)
+        assertEquals("WEIRD", e.rawStatus)
+    }
+
+    @Test
+    fun parsesPendingRequest() {
+        val r = GuardParsers.parsePending(
+            "id=1700000000-42-7\nstatus=CONFIRM_UI\ncreated=2026-12-10T19:00:00Z\ntimeout=120\ncommand=shell input tap 1 2\n",
+        )!!
+        assertEquals(AuditStatus.CONFIRM_UI, r.status)
+        assertEquals(120, r.timeoutSeconds)
+        assertEquals("shell input tap 1 2", r.command)
+    }
+
+    @Test
+    fun commandMayContainEqualsSign() {
+        val r = GuardParsers.parsePending("id=a-1\nstatus=REQUIRE_CONFIRM\ncommand=shell setprop a=b\n")!!
+        assertEquals("shell setprop a=b", r.command)
+    }
+
+    @Test
+    fun rejectsPathTraversalIdAndWrongStatus() {
+        assertNull(GuardParsers.parsePending("id=../../x\nstatus=CONFIRM_UI\n"))
+        assertNull(GuardParsers.parsePending("id=ok-1\nstatus=ALLOWED\n"))
+        assertFalse(GuardParsers.isValidId("a/b"))
+        assertTrue(GuardParsers.isValidId("1700000000-42-7"))
+    }
+
+    @Test
+    fun termuxPathMapping() {
+        assertEquals("\$HOME/storage/shared/Documents/adb-guard", GuardParsers.toTermuxPath("primary:Documents/adb-guard"))
+        assertEquals("\$HOME/storage/shared", GuardParsers.toTermuxPath("primary:"))
+        assertNull(GuardParsers.toTermuxPath("1234-ABCD:adb-guard"))
+    }
+}
