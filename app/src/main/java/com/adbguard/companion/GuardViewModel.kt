@@ -11,6 +11,10 @@ import com.adbguard.companion.data.CheckItem
 import com.adbguard.companion.data.EnvironmentChecker
 import com.adbguard.companion.data.GuardFolder
 import com.adbguard.companion.data.GuardParsers
+import com.adbguard.companion.data.GuardPolicy
+import com.adbguard.companion.data.PolicyAction
+import com.adbguard.companion.data.RootExecutor
+import com.adbguard.companion.data.Translation
 import com.adbguard.companion.data.GuardPrefs
 import com.adbguard.companion.data.PendingRequest
 import com.adbguard.companion.data.PolicyIssue
@@ -27,8 +31,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 /** Fichier ouvert dans l'éditeur intégré. */
 data class EditorState(
@@ -36,6 +43,13 @@ data class EditorState(
     val text: String,
     val issues: List<PolicyIssue> = emptyList(),
 )
+
+enum class LineKind { INPUT, OUTPUT, ERROR, INFO }
+
+data class ConsoleLine(val text: String, val kind: LineKind)
+
+/** Commande saisie dans la console, en attente d'approbation. */
+data class LocalRequest(val command: String, val action: PolicyAction)
 
 data class UiState(
     val checks: List<CheckItem> = emptyList(),
@@ -56,6 +70,11 @@ data class UiState(
     val selftestStatus: ScriptStatus? = null,
     val timeoutSeconds: Int = 120,
     val requireAuth: Boolean = true,
+    val showConsole: Boolean = false,
+    val advanced: Boolean = false,
+    val consoleLines: List<ConsoleLine> = emptyList(),
+    val consoleBusy: Boolean = false,
+    val localRequest: LocalRequest? = null,
     val focusRequestId: String? = null,
     val editor: EditorState? = null,
     val busy: Boolean = false,
@@ -78,6 +97,9 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             rootUid = GuardPrefs.rootUid(app),
             timeoutSeconds = GuardPrefs.timeout(app),
             requireAuth = GuardPrefs.requireAuth(app),
+            showConsole = GuardPrefs.showConsole(app),
+            advanced = GuardPrefs.advanced(app),
+            rootCheck = GuardPrefs.rootCheck(app),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -124,7 +146,8 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             val s = _state.value
             val f = folder
             val loaded = withContext(Dispatchers.IO) {
-                val rc = f?.let { runCatching { it.readRootCheck() }.getOrNull() }
+                val fromFile = f?.let { runCatching { it.readRootCheck() }.getOrNull() }
+                val rc = listOfNotNull(fromFile, GuardPrefs.rootCheck(getApplication())).maxByOrNull { it.date }
                 val install = f?.let { runCatching { it.readStatus("install-status.txt") }.getOrNull() }
                 val pair = f?.let { runCatching { it.readStatus("pair-status.txt") }.getOrNull() }
                 val selftest = f?.let { runCatching { it.readStatus("selftest-status.txt") }.getOrNull() }
@@ -142,10 +165,20 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun privateAuditFile() = File(getApplication<Application>().filesDir, "audit.log")
+
     private suspend fun loadQueue() {
-        val f = folder ?: return
+        val f = folder
         val result = withContext(Dispatchers.IO) {
-            runCatching { f.listPending() to f.readAudit(MAX_AUDIT) }.getOrNull()
+            runCatching {
+                if (f != null) {
+                    f.listPending() to f.readAudit(MAX_AUDIT)
+                } else {
+                    val file = privateAuditFile()
+                    emptyList<PendingRequest>() to
+                        (if (file.exists()) GuardParsers.parseAudit(file.readText(), MAX_AUDIT) else emptyList())
+                }
+            }.getOrNull()
         } ?: return
         _state.update { it.copy(pending = result.first, audit = result.second) }
     }
@@ -240,10 +273,21 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(watchEnabled = on) }
     }
 
+    /** Politique effective : dossier partagé, sinon copie privée, sinon version fournie avec l'application. */
+    private fun policyText(): String {
+        val app = getApplication<Application>()
+        folder?.let { f -> runCatching { f.readFile(POLICY) }.getOrNull()?.let { return it } }
+        val private = File(app.filesDir, POLICY)
+        if (private.exists()) return private.readText()
+        return app.assets.open(POLICY).use { it.readBytes().toString(Charsets.UTF_8) }
+    }
+
     fun openEditor(name: String) {
-        val f = folder ?: return showMessage("Choisissez d'abord un dossier")
+        if (name != POLICY && folder == null) return showMessage("Choisissez d'abord un dossier")
         viewModelScope.launch {
-            val text = withContext(Dispatchers.IO) { runCatching { f.readFile(name) }.getOrNull() }
+            val text = withContext(Dispatchers.IO) {
+                runCatching { if (name == POLICY) policyText() else folder?.readFile(name) }.getOrNull()
+            }
             if (text == null) {
                 showMessage("$name absent : lancez d'abord le déploiement")
             } else {
@@ -262,11 +306,20 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     fun closeEditor() = _state.update { it.copy(editor = null) }
 
     fun saveEditor() {
-        val f = folder ?: return
+        val f = folder
         val editor = _state.value.editor ?: return
         if (editor.issues.any { it.blocking }) return showMessage("Corrigez les erreurs avant d'enregistrer")
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { f.writeFile(editor.name, editor.text) } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    when {
+                        f != null -> f.writeFile(editor.name, editor.text)
+                        editor.name == POLICY ->
+                            File(getApplication<Application>().filesDir, POLICY).writeText(editor.text)
+                        else -> error("Choisissez d'abord un dossier")
+                    }
+                }
+            }
             if (result.isSuccess) {
                 _state.update { it.copy(editor = null, message = "${editor.name} enregistré") }
             } else {
@@ -276,11 +329,128 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearAudit() {
-        val f = folder ?: return
+        val f = folder
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { f.clearAudit() } }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { if (f != null) f.clearAudit() else privateAuditFile().writeText("") }
+            }
             showMessage(if (result.isSuccess) "Journal vidé" else "Échec : ${result.exceptionOrNull()?.message}")
             loadQueue()
+        }
+    }
+
+    // ---------- Console intégrée et configuration automatique (mode root, sans Termux) ----------
+
+    fun setShowConsole(on: Boolean) {
+        GuardPrefs.setShowConsole(getApplication(), on)
+        _state.update { it.copy(showConsole = on) }
+    }
+
+    fun setAdvanced(on: Boolean) {
+        GuardPrefs.setAdvanced(getApplication(), on)
+        _state.update { it.copy(advanced = on) }
+    }
+
+    fun clearConsole() = _state.update { it.copy(consoleLines = emptyList()) }
+
+    private fun addLine(text: String, kind: LineKind) =
+        _state.update { it.copy(consoleLines = (it.consoleLines + ConsoleLine(text, kind)).takeLast(MAX_CONSOLE_LINES)) }
+
+    /** Journalise une ligne au même format qu'adb-guard.sh. À appeler hors du fil principal. */
+    private fun audit(status: String, command: String) {
+        val line = "${Instant.now().truncatedTo(ChronoUnit.SECONDS)}\t$status\tc-${System.currentTimeMillis()}\t" +
+            command.replace(Regex("[\\t\\r\\n]"), " ")
+        val f = folder
+        runCatching { if (f != null) f.appendAudit(line) else privateAuditFile().appendText(line + "\n") }
+    }
+
+    /** Entrée de la console : mêmes règles que adb-guard (BLOCK / ALLOW / validation humaine). */
+    fun runConsole(input: String) {
+        val command = GuardPolicy.normalize(input)
+        if (command.isEmpty() || _state.value.consoleBusy) return
+        addLine("adb-guard $command", LineKind.INPUT)
+        if (_state.value.backend != Backend.ROOT) {
+            addLine("La console intégrée exige le mode root (Réglages). En mode ADB, utilisez Termux.", LineKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val action = withContext(Dispatchers.IO) { GuardPolicy.classify(policyText(), command) }
+            when (action) {
+                PolicyAction.BLOCK -> {
+                    withContext(Dispatchers.IO) { audit("BLOCKED", command) }
+                    addLine("BLOQUÉ par la politique", LineKind.ERROR)
+                }
+                PolicyAction.ALLOW -> {
+                    withContext(Dispatchers.IO) { audit("ALLOWED", command) }
+                    execute(command)
+                }
+                PolicyAction.CONFIRM, PolicyAction.CONFIRM_UI -> {
+                    withContext(Dispatchers.IO) {
+                        audit(if (action == PolicyAction.CONFIRM_UI) "CONFIRM_UI" else "REQUIRE_CONFIRM", command)
+                    }
+                    _state.update { it.copy(localRequest = LocalRequest(command, action)) }
+                }
+            }
+        }
+    }
+
+    /** Réponse à la fenêtre de validation de la console (l'authentification est faite par l'activité). */
+    fun resolveConsole(approved: Boolean) {
+        val request = _state.value.localRequest ?: return
+        _state.update { it.copy(localRequest = null) }
+        viewModelScope.launch {
+            if (approved) {
+                withContext(Dispatchers.IO) { audit("APPROVED", request.command) }
+                execute(request.command)
+            } else {
+                withContext(Dispatchers.IO) { audit("DENIED", request.command) }
+                addLine("Refusé", LineKind.ERROR)
+            }
+            loadQueue()
+        }
+    }
+
+    private suspend fun execute(command: String) {
+        when (val t = RootExecutor.translate(command)) {
+            is Translation.Local -> addLine(t.text, LineKind.OUTPUT)
+            is Translation.Unsupported -> {
+                withContext(Dispatchers.IO) { audit("UNSUPPORTED", command) }
+                addLine("Non pris en charge : ${t.reason}", LineKind.ERROR)
+            }
+            is Translation.Run -> {
+                _state.update { it.copy(consoleBusy = true) }
+                val result = withContext(Dispatchers.IO) { RootExecutor.run(t.shellCommand, _state.value.rootUid) }
+                _state.update { it.copy(consoleBusy = false) }
+                val text = result.output.trimEnd()
+                if (text.isNotEmpty()) addLine(text, if (result.exitCode == 0) LineKind.OUTPUT else LineKind.ERROR)
+                when {
+                    result.timedOut -> addLine("Délai dépassé (30 s)", LineKind.ERROR)
+                    result.exitCode != 0 -> addLine("Code de sortie ${result.exitCode}", LineKind.INFO)
+                }
+            }
+        }
+        loadQueue()
+    }
+
+    /** Test du root par l'application elle-même, puis réglage du mode et de l'utilisateur. */
+    fun autoSetupRoot() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val rc = withContext(Dispatchers.IO) { RootExecutor.check() }
+            GuardPrefs.setRootCheck(app, rc)
+            _state.update { it.copy(busy = false, rootCheck = rc) }
+            if (rc.root) {
+                val s = _state.value
+                applyConfig(Backend.ROOT, if (rc.shellUid) 2000 else 0, s.timeoutSeconds)
+                showMessage(
+                    if (rc.shellUid) "Root détecté : tout est prêt"
+                    else "Root détecté, mais su ne gère pas l'uid 2000 : exécution en root complet",
+                )
+            } else {
+                showMessage("Root refusé ou absent : accordez-le à ADB Guard dans KernelSU, Magisk ou APatch, puis réessayez")
+                refreshChecks()
+            }
         }
     }
 
@@ -312,5 +482,6 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         const val MEMORY = "AGENT_MEMORY.md"
         private const val POLL_MS = 2_000L
         private const val MAX_AUDIT = 300
+        private const val MAX_CONSOLE_LINES = 300
     }
 }

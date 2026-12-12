@@ -1,5 +1,9 @@
 # ADB Guard Companion
 
+**Utilisation simple (root, sans Termux)** : installez l'application, ouvrez-la, appuyez sur « Détecter le root et configurer » et acceptez la demande de KernelSU, Magisk ou APatch. Activez ensuite la console dans Réglages pour taper des commandes (`shell getprop ro.product.model`) : chacune suit la politique et passe par votre validation (empreinte ou code) si elle est sensible. **Aucun script, aucune installation de paquet.**
+
+**Mode avancé (agent dans Termux)** : Réglages > « Mode avancé » affiche le dossier partagé, l'installation dans Termux, l'appairage ADB, la validation des demandes d'un agent externe. Le reste de ce document décrit surtout ce mode.
+
 Application Android (Kotlin, Jetpack Compose) qui accompagne un agent IA local tournant dans **Termux** et pilotant l'appareil par **ADB sans fil en boucle locale** (`127.0.0.1`), à travers le garde-fou `adb-guard.sh`.
 
 L'application **ne contourne rien** : elle vérifie l'environnement, ouvre les bons écrans système, déploie les fichiers et sert d'interface de validation humaine.
@@ -31,6 +35,10 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | `termux-pair.sh` | `adb pair` / `adb connect` en `127.0.0.1` avec le port et le code saisis |
 | `pending/`, `responses/` | Demandes et réponses de validation |
 
+## Pourquoi pas un « Termux intégré »
+
+Embarquer un vrai Termux (paquets, `pkg`, `adb`) dans l'application n'est pas réaliste : les paquets Termux sont compilés pour le chemin `/data/data/com.termux`, et Android interdit à une application récente d'exécuter des binaires téléchargés dans son stockage. À la place, l'application intègre ce dont elle a besoin : moteur de politique, exécution par `su`, console, journal, validation. L'ADB sans fil exige encore Termux (ou une future implémentation du protocole ADB dans l'application).
+
 ## Deux modes d'exécution
 
 | | ADB sans fil (défaut) | Root (su) |
@@ -39,7 +47,7 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | Exécution | `adb` en `127.0.0.1` | `su -c "<commande>" 2000` (utilisateur shell) ou `su -c` (uid 0) |
 | Commandes | toutes | `shell`, `exec-out`, `push`, `pull`, `install`, `devices`, `get-state` ; les autres : code 6 |
 
-Le mode se choisit dans l'onglet Déploiement ; il est écrit dans `guard.conf`. La politique, les validations et le journal sont identiques dans les deux modes. L'application ne demande jamais le root elle-même : seul Termux l'utilise. En mode root, la politique bloque aussi `su`, `ksud`, `magisk` et `apd`, même appelés par chemin (`/system/bin/su`). Le bouton « Tester le root dans Termux » lance `termux-root-check.sh` et indique si votre `su` gère l'uid 2000 ; sinon, choisissez « root complet (uid 0) ».
+Le mode se choisit dans l'onglet Déploiement ; il est écrit dans `guard.conf`. La politique, les validations et le journal sont identiques dans les deux modes. En mode simple, l'application exécute elle-même les commandes par su ; en mode avancé, c'est Termux qui utilise le root. En mode root, la politique bloque aussi `su`, `ksud`, `magisk` et `apd`, même appelés par chemin (`/system/bin/su`). Le bouton « Tester le root dans Termux » lance `termux-root-check.sh` et indique si votre `su` gère l'uid 2000 ; sinon, choisissez « root complet (uid 0) ».
 
 ## Premiers pas (obligatoire, une seule fois dans Termux)
 
@@ -108,3 +116,4 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 | Mode root : sélection, guard.conf, test root, checklist | IMPLEMENTED, test root vérifié sur appareil par l'utilisateur |
 | Installation dans Termux via RUN_COMMAND | IMPLEMENTED, vérifié sur appareil par l'utilisateur |
 | Authentification, redémarrage, délai, auto-test, export (v1.0.0) | IMPLEMENTED, à vérifier sur appareil |
+| Moteur intégré (politique, su), console, configuration rapide du root, mode avancé (v1.1.0) | IMPLEMENTED, à vérifier sur appareil ; tests JUnit de la politique exécutés en CI |

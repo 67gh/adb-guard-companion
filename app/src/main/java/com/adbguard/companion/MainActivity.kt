@@ -57,6 +57,7 @@ class MainActivity : FragmentActivity() {
             rootCheckInTermux = ::rootCheckInTermux,
             selftestInTermux = ::selftestInTermux,
             approve = ::approve,
+            authenticate = ::authenticate,
             shareText = ::shareText,
             setWatch = ::setWatch,
         )
@@ -135,9 +136,12 @@ class MainActivity : FragmentActivity() {
      * Approbation : authentification de l'appareil (empreinte, visage ou code) si l'option est active.
      * Sans verrouillage d'écran configuré, l'approbation est refusée plutôt que contournée en silence.
      */
-    private fun approve(id: String) {
+    private fun approve(id: String) = authenticate { vm.respond(id, true) }
+
+    /** Exécute [onSuccess] après authentification de l'appareil (ou directement si l'option est désactivée). */
+    private fun authenticate(onSuccess: () -> Unit) {
         if (!vm.state.value.requireAuth) {
-            vm.respond(id, true)
+            onSuccess()
             return
         }
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
@@ -151,7 +155,7 @@ class MainActivity : FragmentActivity() {
             ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    vm.respond(id, true)
+                    onSuccess()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {

@@ -110,6 +110,16 @@ class GuardFolder(private val context: Context, val treeUri: Uri) {
 
     fun readRootCheck(): RootCheck? = readFile("root-check.txt")?.let(GuardParsers::parseRootCheck)
 
+    /** Ajoute une ligne à audit.log (mode « wa » : n'écrase pas ce qu'écrit adb-guard). */
+    fun appendAudit(line: String) {
+        val r = root() ?: throw IOException("Dossier inaccessible")
+        val file = r.findFile("audit.log")
+            ?: r.createFile("application/octet-stream", "audit.log")
+            ?: throw IOException("Création impossible : audit.log")
+        val out = resolver.openOutputStream(file.uri, "wa") ?: throw IOException("Écriture impossible : audit.log")
+        out.use { it.write((line + "\n").toByteArray(Charsets.UTF_8)) }
+    }
+
     fun clearAudit() = writeFile("audit.log", "")
 
     fun auditSize(): Long = root()?.findFile("audit.log")?.length() ?: -1

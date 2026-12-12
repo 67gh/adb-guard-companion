@@ -12,6 +12,12 @@ object GuardPrefs {
     private const val KEY_ROOT_UID = "root_uid"
     private const val KEY_TIMEOUT = "timeout"
     private const val KEY_AUTH = "require_auth"
+    private const val KEY_CONSOLE = "show_console"
+    private const val KEY_ADVANCED = "advanced"
+    private const val KEY_RC_ROOT = "rc_root"
+    private const val KEY_RC_UID = "rc_uid"
+    private const val KEY_RC_DATE = "rc_date"
+    private const val KEY_RC_DETAIL = "rc_detail"
 
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -39,6 +45,31 @@ object GuardPrefs {
     fun requireAuth(c: Context): Boolean = prefs(c).getBoolean(KEY_AUTH, true)
 
     fun setRequireAuth(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_AUTH, on).apply()
+
+    fun showConsole(c: Context): Boolean = prefs(c).getBoolean(KEY_CONSOLE, false)
+
+    fun setShowConsole(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_CONSOLE, on).apply()
+
+    /** Options Termux / agent externe. Activé d'office pour qui avait déjà choisi un dossier partagé. */
+    fun advanced(c: Context): Boolean =
+        if (prefs(c).contains(KEY_ADVANCED)) prefs(c).getBoolean(KEY_ADVANCED, false) else treeUri(c) != null
+
+    fun setAdvanced(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_ADVANCED, on).apply()
+
+    /** Dernier test root réalisé par l'application elle-même. */
+    fun rootCheck(c: Context): RootCheck? {
+        val date = prefs(c).getString(KEY_RC_DATE, null) ?: return null
+        return RootCheck(
+            root = prefs(c).getBoolean(KEY_RC_ROOT, false),
+            shellUid = prefs(c).getBoolean(KEY_RC_UID, false),
+            date = date,
+            detail = prefs(c).getString(KEY_RC_DETAIL, "").orEmpty(),
+        )
+    }
+
+    fun setRootCheck(c: Context, rc: RootCheck) = prefs(c).edit()
+        .putBoolean(KEY_RC_ROOT, rc.root).putBoolean(KEY_RC_UID, rc.shellUid)
+        .putString(KEY_RC_DATE, rc.date).putString(KEY_RC_DETAIL, rc.detail).apply()
 
     fun watchEnabled(c: Context): Boolean = prefs(c).getBoolean(KEY_WATCH, false)
 

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +26,8 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -65,9 +69,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.adbguard.companion.EditorState
+import com.adbguard.companion.LineKind
 import com.adbguard.companion.GuardViewModel
 import com.adbguard.companion.UiState
 import com.adbguard.companion.data.AuditEntry
@@ -76,6 +82,7 @@ import com.adbguard.companion.data.Backend
 import com.adbguard.companion.data.CheckItem
 import com.adbguard.companion.data.CheckState
 import com.adbguard.companion.data.GuardParsers
+import com.adbguard.companion.data.PolicyAction
 import com.adbguard.companion.data.PendingRequest
 import com.adbguard.companion.data.ScriptStatus
 import com.adbguard.companion.data.SystemIntents
@@ -83,14 +90,13 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private data class Tab(val label: String, val icon: ImageVector)
-
-private val tabs = listOf(
-    Tab("Préparation", Icons.Filled.CheckCircle),
-    Tab("Déploiement", Icons.Filled.Build),
-    Tab("Validation", Icons.Filled.Notifications),
-    Tab("Journal", Icons.AutoMirrored.Filled.List),
-)
+private enum class TabId(val label: String, val icon: ImageVector) {
+    PREP("Préparation", Icons.Filled.CheckCircle),
+    CONSOLE("Console", Icons.Filled.PlayArrow),
+    VALIDATION("Validation", Icons.Filled.Notifications),
+    JOURNAL("Journal", Icons.AutoMirrored.Filled.List),
+    SETTINGS("Réglages", Icons.Filled.Settings),
+}
 
 private val OkColor = Color(0xFF2E7D32)
 private val WarnColor = Color(0xFFE09F00)
@@ -107,13 +113,17 @@ class GuardActions(
     val rootCheckInTermux: () -> Unit,
     val selftestInTermux: () -> Unit,
     val approve: (id: String) -> Unit,
+    val authenticate: (onSuccess: () -> Unit) -> Unit,
     val shareText: (String) -> Unit,
 )
 
 @Composable
 fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
     val state by vm.state.collectAsState()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf(TabId.PREP) }
+    val visible = TabId.entries.filter {
+        (it != TabId.CONSOLE || state.showConsole) && (it != TabId.VALIDATION || state.advanced)
+    }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(state.message) {
@@ -122,9 +132,11 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
             vm.consumeMessage()
         }
     }
-    // Une nouvelle demande ouvre directement l'onglet Validation.
+    // Un onglet masqué (console ou validation désactivées) ramène à la préparation.
+    LaunchedEffect(visible) { if (tab !in visible) tab = TabId.PREP }
+    // Une nouvelle demande d'un agent externe ouvre directement l'onglet Validation.
     LaunchedEffect(state.pending.size, state.focusRequestId) {
-        if (state.pending.isNotEmpty() || state.focusRequestId != null) tab = 2
+        if (state.advanced && (state.pending.isNotEmpty() || state.focusRequestId != null)) tab = TabId.VALIDATION
     }
 
     Scaffold(
@@ -132,13 +144,13 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             NavigationBar {
-                tabs.forEachIndexed { i, t ->
+                visible.forEach { t ->
                     NavigationBarItem(
-                        selected = tab == i,
-                        onClick = { tab = i },
+                        selected = tab == t,
+                        onClick = { tab = t },
                         icon = {
                             BadgedBox(badge = {
-                                if (i == 2 && state.pending.isNotEmpty()) Badge { Text("${state.pending.size}") }
+                                if (t == TabId.VALIDATION && state.pending.isNotEmpty()) Badge { Text("${state.pending.size}") }
                             }) { Icon(t.icon, contentDescription = t.label) }
                         },
                         label = { Text(t.label) },
@@ -149,10 +161,11 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
-                0 -> PrepScreen(state, vm, actions.launch, actions.openTermux)
-                1 -> DeployScreen(state, vm, actions)
-                2 -> ValidationScreen(state, vm, actions)
-                else -> JournalScreen(state, vm, actions.shareText)
+                TabId.PREP -> PrepScreen(state, vm, actions.launch, actions.openTermux)
+                TabId.CONSOLE -> ConsoleScreen(state, vm, actions)
+                TabId.VALIDATION -> ValidationScreen(state, vm, actions)
+                TabId.JOURNAL -> JournalScreen(state, vm, actions.shareText)
+                TabId.SETTINGS -> SettingsScreen(state, vm, actions)
             }
         }
     }
@@ -287,7 +300,8 @@ private fun CheckRow(item: CheckItem) {
 private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
     var port by rememberSaveable { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { FirstStepsCard(state.backend == Backend.ROOT, onLaunch, onOpenTermux) }
+        item { SetupCard(state, vm) }
+        if (state.advanced) item { FirstStepsCard(state.backend == Backend.ROOT, onLaunch, onOpenTermux) }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("État de l'environnement", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -304,22 +318,24 @@ private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) ->
                 OutlinedButton(onClick = { onLaunch(SystemIntents.wifiSettings()) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Réglages Wi-Fi")
                 }
-                OutlinedButton(onClick = { onLaunch(SystemIntents.termuxAppDetails()) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Paramètres de Termux (batterie)")
-                }
                 OutlinedButton(onClick = { onLaunch(SystemIntents.batteryOptimizationList()) }, modifier = Modifier.fillMaxWidth()) {
                     Text("Liste d'optimisation de la batterie")
                 }
-                Button(onClick = onOpenTermux, modifier = Modifier.fillMaxWidth()) { Text("Ouvrir Termux") }
-                Text(
-                    "Le débogage sans fil se trouve dans les options pour les développeurs. Aucune application " +
-                        "ordinaire ne peut l'activer ni appairer ADB à votre place : ces étapes restent manuelles.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                if (state.advanced) {
+                    OutlinedButton(onClick = { onLaunch(SystemIntents.termuxAppDetails()) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Paramètres de Termux (batterie)")
+                    }
+                    Button(onClick = onOpenTermux, modifier = Modifier.fillMaxWidth()) { Text("Ouvrir Termux") }
+                    Text(
+                        "Le débogage sans fil se trouve dans les options pour les développeurs. Aucune application " +
+                            "ordinaire ne peut l'activer ni appairer ADB à votre place : ces étapes restent manuelles.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
-        item { SectionTitle("Tester un port ADB local") }
-        item {
+        if (state.advanced) item { SectionTitle("Tester un port ADB local") }
+        if (state.advanced) item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = port,
@@ -339,6 +355,109 @@ private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) ->
 }
 
 @Composable
+private fun SetupCard(state: UiState, vm: GuardViewModel) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Configuration rapide (root)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Rien à installer : l'application utilise directement le root (KernelSU, Magisk ou APatch). " +
+                    "Appuyez, puis acceptez la demande du gestionnaire root.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(onClick = { vm.autoSetupRoot() }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) {
+                Text(if (state.busy) "Test en cours…" else "Détecter le root et configurer")
+            }
+            state.rootCheck?.let { rc ->
+                Text(
+                    if (rc.root) "Root accordé (${rc.date})" else "Root refusé ou absent (${rc.date})",
+                    color = if (rc.root) OkColor else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun ConsoleScreen(state: UiState, vm: GuardViewModel, actions: GuardActions) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.consoleLines.size) {
+        if (state.consoleLines.isNotEmpty()) listState.animateScrollToItem(state.consoleLines.size - 1)
+    }
+    val send = { vm.runConsole(input); input = "" }
+
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (state.consoleLines.isEmpty()) {
+                item {
+                    Text(
+                        "Tapez une commande, par exemple : shell getprop ro.product.model\n" +
+                            "Chaque commande suit la politique : autorisée, bloquée ou soumise à validation.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            items(state.consoleLines) { line ->
+                Text(
+                    if (line.kind == LineKind.INPUT) "> ${line.text}" else line.text,
+                    fontFamily = Mono,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (line.kind == LineKind.INPUT) FontWeight.Bold else FontWeight.Normal,
+                    color = when (line.kind) {
+                        LineKind.ERROR -> MaterialTheme.colorScheme.error
+                        LineKind.INFO -> MaterialTheme.colorScheme.outline
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            }
+        }
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text(if (state.consoleBusy) "Exécution…" else "Commande") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { send() }, enabled = input.isNotBlank() && !state.consoleBusy) { Text("Envoyer") }
+        }
+        TextButton(onClick = { vm.clearConsole() }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Effacer l'écran") }
+    }
+
+    state.localRequest?.let { req ->
+        AlertDialog(
+            onDismissRequest = { vm.resolveConsole(false) },
+            title = { Text(if (req.action == PolicyAction.CONFIRM_UI) "Action sur l'interface" else "Commande sensible") },
+            text = { Text("adb ${req.command}", fontFamily = Mono) },
+            confirmButton = {
+                TextButton(onClick = { actions.authenticate { vm.resolveConsole(true) } }) { Text("Approuver") }
+            },
+            dismissButton = { TextButton(onClick = { vm.resolveConsole(false) }) { Text("Refuser") } },
+        )
+    }
+}
+
+@Composable
 private fun AboutCard() {
     val context = LocalContext.current
     val version = remember {
@@ -349,23 +468,22 @@ private fun AboutCard() {
             Text("À propos", style = MaterialTheme.typography.titleMedium)
             Text("ADB Guard Companion $version", fontWeight = FontWeight.SemiBold)
             Text(
-                "Tableau de bord, déploiement et validation humaine pour un agent local qui pilote l'appareil " +
-                    "depuis Termux, par ADB sans fil en 127.0.0.1 ou par su (mode root).",
+                "Console et validation humaine pour piloter l'appareil par su (mode root), ou tableau de bord " +
+                    "d'un agent local dans Termux (ADB sans fil en 127.0.0.1 ou su).",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text("Ordre d'installation", fontWeight = FontWeight.SemiBold)
             Text(
-                "1. Prérequis Termux (Premiers pas, ci-dessus) et affichage par-dessus les autres applications.\n" +
-                    "2. Onglet Déploiement : mode, dossier, Déployer, Installer dans Termux.\n" +
-                    "3. Appairage (mode ADB) ou test du root (mode root).\n" +
-                    "4. Auto-test, puis activer la surveillance dans l'onglet Validation.",
+                "Avec le root : « Détecter le root et configurer », puis l'onglet Console (à activer dans Réglages).\n" +
+                    "Avec un agent dans Termux : activer le Mode avancé dans Réglages et suivre les étapes 1 à 5.",
                 style = MaterialTheme.typography.bodySmall,
             )
             Text("Limites", fontWeight = FontWeight.SemiBold)
             Text(
                 "adb-guard protège contre les erreurs d'un agent coopératif, pas contre un programme malveillant : " +
-                    "tout processus Termux peut appeler adb ou su directement. Le journal est en clair dans le " +
-                    "stockage partagé. Codes de sortie : 3 bloqué, 4 refusé, 5 délai expiré, 6 non pris en charge (root).",
+                    "tout processus Termux peut appeler adb ou su directement. Avec le dossier partagé, le journal est " +
+                    "en clair dans le stockage. La console intégrée n'accepte que le mode root : en mode ADB, " +
+                    "l'application ne peut pas lancer adb elle-même.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -396,7 +514,7 @@ private fun termuxCommands(path: String?, backend: Backend): String {
 }
 
 @Composable
-private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActions) {
+private fun SettingsScreen(state: UiState, vm: GuardViewModel, actions: GuardActions) {
     var overwritePolicy by rememberSaveable { mutableStateOf(false) }
     var pairPort by rememberSaveable { mutableStateOf("") }
     var connectPort by rememberSaveable { mutableStateOf("") }
@@ -412,9 +530,9 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SectionTitle("Mode d'exécution")
-        ModeRow("ADB sans fil (127.0.0.1)", "Sans root. Exige le débogage sans fil et un appairage.",
+        ModeRow("ADB sans fil (127.0.0.1)", "Sans root. Exige le débogage sans fil, un appairage et Termux.",
             !rootMode) { vm.setBackend(Backend.ADB) }
-        ModeRow("Root (su : KernelSU, Magisk, APatch)", "Sans débogage sans fil. Termux exécute les commandes via su.",
+        ModeRow("Root (su : KernelSU, Magisk, APatch)", "Sans débogage sans fil ni Termux : l'application exécute via su.",
             rootMode) { vm.setBackend(Backend.ROOT) }
         if (rootMode) {
             Text("Utilisateur des commandes :", fontWeight = FontWeight.SemiBold)
@@ -423,13 +541,28 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
             ModeRow("Root complet (uid 0)", "Tous les droits sur l'appareil. À n'utiliser que si su ne gère pas l'uid 2000.",
                 state.rootUid == 0) { vm.setRootUid(0) }
             Text(
-                "L'application elle-même ne demande jamais le root : seul Termux l'utilise, à travers adb-guard " +
-                    "et la même politique. En mode root, seules ces commandes sont traduites : shell, exec-out, " +
-                    "push, pull, install, devices, get-state (les autres renvoient le code 6).",
+                "Le root sert uniquement à exécuter les commandes validées par la politique (console intégrée " +
+                    "ou agent dans Termux). Commandes traduites : shell, exec-out, devices, get-state, et en plus " +
+                    "push, pull, install côté Termux ; les autres renvoient une erreur « non pris en charge ».",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
 
+        SectionTitle("Politique")
+        Text("Règles qui autorisent, bloquent ou soumettent à validation chaque commande.",
+            style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { vm.openEditor(GuardViewModel.POLICY) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Modifier la politique")
+        }
+
+        SectionTitle("Options")
+        SwitchRow("Console intégrée", "Ajoute un onglet pour taper des commandes (mode root)",
+            state.showConsole) { vm.setShowConsole(it) }
+        SwitchRow("Mode avancé : agent dans Termux",
+            "Dossier partagé, installation dans Termux, appairage ADB, validation des demandes d'un agent externe",
+            state.advanced) { vm.setAdvanced(it) }
+
+        if (state.advanced) {
         SectionTitle("1. Dossier partagé avec Termux")
         Text(state.folderLabel ?: "Aucun dossier choisi", fontFamily = Mono)
         if (state.hasFolder && state.termuxPath == null) {
@@ -528,6 +661,7 @@ private fun DeployScreen(state: UiState, vm: GuardViewModel, actions: GuardActio
 
         SectionTitle("Commandes manuelles (alternative)")
         CommandBlock(commands)
+        }
     }
 }
 

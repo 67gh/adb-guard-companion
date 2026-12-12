@@ -1,5 +1,12 @@
 # Journal des versions
 
+## 1.1.0
+- Mode simple sans Termux : « Détecter le root et configurer » (test du root par l'application elle-même).
+- Moteur intégré : politique (même logique qu'adb-guard.sh) et exécution par su.
+- Console optionnelle (Réglages) : commandes validées par la politique, approbation avec authentification.
+- Journal et politique utilisables sans dossier partagé (stockage privé de l'application).
+- Onglet Réglages ; options Termux (dossier, installation, appairage, auto-test) regroupées dans le « Mode avancé ».
+
 ## 1.0.0
 - Authentification de l'appareil (empreinte, visage ou code) avant chaque approbation, activée par défaut.
 - Délai de validation réglable dans l'app (écrit dans `guard.conf`), rotation de `audit.log` au-delà de 1 Mo.
