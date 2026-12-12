@@ -13,6 +13,10 @@ import com.adbguard.companion.data.GuardFolder
 import com.adbguard.companion.data.GuardParsers
 import com.adbguard.companion.data.GuardPolicy
 import com.adbguard.companion.data.PolicyAction
+import com.adbguard.companion.data.ProvisionStep
+import com.adbguard.companion.data.Provisioner
+import com.adbguard.companion.data.ShellSession
+import com.adbguard.companion.data.TerminalInput
 import com.adbguard.companion.data.RootExecutor
 import com.adbguard.companion.data.Translation
 import com.adbguard.companion.data.GuardPrefs
@@ -21,6 +25,7 @@ import com.adbguard.companion.data.PolicyIssue
 import com.adbguard.companion.data.RootCheck
 import com.adbguard.companion.data.ScriptStatus
 import com.adbguard.companion.service.GuardNotifications
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,9 +34,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.time.Instant
@@ -49,7 +57,7 @@ enum class LineKind { INPUT, OUTPUT, ERROR, INFO }
 data class ConsoleLine(val text: String, val kind: LineKind)
 
 /** Commande saisie dans la console, en attente d'approbation. */
-data class LocalRequest(val command: String, val action: PolicyAction)
+data class LocalRequest(val id: String, val command: String, val action: PolicyAction)
 
 data class UiState(
     val checks: List<CheckItem> = emptyList(),
@@ -75,6 +83,10 @@ data class UiState(
     val consoleLines: List<ConsoleLine> = emptyList(),
     val consoleBusy: Boolean = false,
     val localRequest: LocalRequest? = null,
+    val terminalPartial: String = "",
+    val provisioning: Boolean = false,
+    val provisioned: Boolean = false,
+    val provisionSteps: List<ProvisionStep> = emptyList(),
     val focusRequestId: String? = null,
     val editor: EditorState? = null,
     val busy: Boolean = false,
@@ -100,6 +112,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             showConsole = GuardPrefs.showConsole(app),
             advanced = GuardPrefs.advanced(app),
             rootCheck = GuardPrefs.rootCheck(app),
+            provisioned = GuardPrefs.provisioned(app) >= Provisioner.VERSION,
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -339,7 +352,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---------- Console intégrée et configuration automatique (mode root, sans Termux) ----------
+    // ---------- Terminal intégré : environnement, shell, pont vers le moteur ----------
 
     fun setShowConsole(on: Boolean) {
         GuardPrefs.setShowConsole(getApplication(), on)
@@ -351,10 +364,85 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(advanced = on) }
     }
 
-    fun clearConsole() = _state.update { it.copy(consoleLines = emptyList()) }
+    fun clearConsole() = _state.update { it.copy(consoleLines = emptyList(), terminalPartial = "") }
+
+    private fun provisioner(): Provisioner {
+        val app = getApplication<Application>()
+        return Provisioner(app.filesDir, { name -> app.assets.open(name).use { it.readBytes().toString(Charsets.UTF_8) } })
+    }
+
+    /**
+     * Installe (ou répare) l'environnement du terminal : dossiers, scripts, profil, politique, vérifications,
+     * puis test de bout en bout. Lancé automatiquement au premier démarrage et après une mise à jour.
+     */
+    fun provision(reset: Boolean = false) {
+        if (_state.value.provisioning) return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _state.update { it.copy(provisioning = true) }
+            val steps = withContext(Dispatchers.IO) {
+                val p = provisioner()
+                val base = p.run(reset)
+                if (base.all { it.ok }) base + p.selfTest() else base
+            }
+            val ok = steps.all { it.ok }
+            if (ok) GuardPrefs.setProvisioned(app, Provisioner.VERSION)
+            _state.update { it.copy(provisioning = false, provisionSteps = steps, provisioned = ok) }
+            showMessage(if (ok) "Environnement installé et vérifié" else "Installation incomplète : voir Préparation")
+        }
+    }
 
     private fun addLine(text: String, kind: LineKind) =
         _state.update { it.copy(consoleLines = (it.consoleLines + ConsoleLine(text, kind)).takeLast(MAX_CONSOLE_LINES)) }
+
+    private val ansi = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
+    private val partialLock = Any()
+    private var partial = ""
+    private var shell: ShellSession? = null
+
+    private fun onShellOutput(chunk: String) = synchronized(partialLock) {
+        val parts = (partial + chunk.replace("\r", "").replace(ansi, "")).split('\n')
+        partial = parts.last()
+        val complete = parts.dropLast(1).map { ConsoleLine(it, LineKind.OUTPUT) }
+        _state.update {
+            it.copy(consoleLines = (it.consoleLines + complete).takeLast(MAX_CONSOLE_LINES), terminalPartial = partial)
+        }
+    }
+
+    fun ensureShell() {
+        if (shell?.isAlive != true && _state.value.provisioned) startShell()
+    }
+
+    private fun startShell() {
+        shell?.stop()
+        val p = provisioner()
+        val session = ShellSession(
+            "/system/bin/sh", p.home, p.environment(), ::onShellOutput,
+            onExit = { code -> addLine("[shell terminé, code $code]", LineKind.INFO) },
+        )
+        try {
+            session.start()
+        } catch (e: IOException) {
+            addLine("Shell impossible à lancer : ${e.message}", LineKind.ERROR)
+            return
+        }
+        shell = session
+        session.send(". \"\$HOME/.profile\"")
+    }
+
+    fun restartShell() {
+        shell?.stop()
+        startShell()
+    }
+
+    /** Ligne saisie dans le terminal. « adb-guard … » en début de ligne passe par le moteur. */
+    fun sendToShell(line: String) {
+        if (line.isBlank()) return
+        if (!_state.value.provisioned) return showMessage("Environnement non installé : voir Préparation")
+        if (shell?.isAlive != true) startShell()
+        addLine(line, LineKind.INPUT)
+        if (shell?.send(TerminalInput.rewrite(line)) != true) addLine("Envoi impossible : shell arrêté", LineKind.ERROR)
+    }
 
     /** Journalise une ligne au même format qu'adb-guard.sh. À appeler hors du fil principal. */
     private fun audit(status: String, command: String) {
@@ -364,72 +452,99 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { if (f != null) f.appendAudit(line) else privateAuditFile().appendText(line + "\n") }
     }
 
-    /** Entrée de la console : mêmes règles que adb-guard (BLOCK / ALLOW / validation humaine). */
-    fun runConsole(input: String) {
-        val command = GuardPolicy.normalize(input)
-        if (command.isEmpty() || _state.value.consoleBusy) return
-        addLine("adb-guard $command", LineKind.INPUT)
-        if (_state.value.backend != Backend.ROOT) {
-            addLine("La console intégrée exige le mode root (Réglages). En mode ADB, utilisez Termux.", LineKind.ERROR)
-            return
+    // --- Pont : le script adb-guard du terminal dépose une demande, le moteur répond ---
+
+    private fun runDir() = File(File(getApplication<Application>().filesDir, "home"), "run")
+
+    /** Réponse atomique : sortie d'abord, code en dernier (le client attend le code). */
+    private fun respond(id: String, code: Int, text: String) {
+        val resp = File(runDir(), "resp")
+        File(resp, ".$id.out.tmp").apply { writeText(text) }.renameTo(File(resp, "$id.out"))
+        File(resp, ".$id.code.tmp").apply { writeText("$code\n") }.renameTo(File(resp, "$id.code"))
+    }
+
+    private fun takeRequest(): Pair<String, String>? {
+        val files = File(runDir(), "req").listFiles { f -> f.isFile && f.name.endsWith(".req") } ?: return null
+        val file = files.minByOrNull { it.lastModified() } ?: return null
+        val id = file.name.removeSuffix(".req")
+        val text = runCatching { file.readText() }.getOrDefault("")
+        file.delete()
+        return if (GuardParsers.isValidId(id)) id to text.trim() else null
+    }
+
+    private suspend fun bridgeLoop() {
+        while (currentCoroutineContext().isActive) {
+            val request = runCatching { takeRequest() }.getOrNull()
+            if (request == null) delay(if (shell?.isAlive == true) 250 else 1_000)
+            else runCatching { handleBridgeRequest(request.first, request.second) }
+                .onFailure { respond(request.first, 1, "adb-guard: erreur interne : ${it.message}\n") }
         }
-        viewModelScope.launch {
-            val action = withContext(Dispatchers.IO) { GuardPolicy.classify(policyText(), command) }
-            when (action) {
-                PolicyAction.BLOCK -> {
-                    withContext(Dispatchers.IO) { audit("BLOCKED", command) }
-                    addLine("BLOQUÉ par la politique", LineKind.ERROR)
-                }
-                PolicyAction.ALLOW -> {
-                    withContext(Dispatchers.IO) { audit("ALLOWED", command) }
-                    execute(command)
-                }
-                PolicyAction.CONFIRM, PolicyAction.CONFIRM_UI -> {
-                    withContext(Dispatchers.IO) {
-                        audit(if (action == PolicyAction.CONFIRM_UI) "CONFIRM_UI" else "REQUIRE_CONFIRM", command)
+    }
+
+    private suspend fun handleBridgeRequest(id: String, raw: String) {
+        val command = GuardPolicy.normalize(raw)
+        if (command.isEmpty()) return respond(id, 2, "adb-guard: commande vide\n")
+        val action = GuardPolicy.classify(policyText(), command)
+        when (action) {
+            PolicyAction.BLOCK -> {
+                audit("BLOCKED", command)
+                respond(id, 3, "adb-guard: BLOQUÉ par la politique : adb $command\n")
+            }
+            PolicyAction.ALLOW -> {
+                audit("ALLOWED", command)
+                executeForBridge(id, command)
+            }
+            PolicyAction.CONFIRM, PolicyAction.CONFIRM_UI -> {
+                audit(if (action == PolicyAction.CONFIRM_UI) "CONFIRM_UI" else "REQUIRE_CONFIRM", command)
+                val decision = CompletableDeferred<Boolean>()
+                approval = decision
+                _state.update { it.copy(localRequest = LocalRequest(id, command, action)) }
+                val answer = withTimeoutOrNull(_state.value.timeoutSeconds * 1_000L) { decision.await() }
+                approval = null
+                _state.update { it.copy(localRequest = null) }
+                when (answer) {
+                    true -> {
+                        audit("APPROVED", command)
+                        executeForBridge(id, command)
                     }
-                    _state.update { it.copy(localRequest = LocalRequest(command, action)) }
-                }
-            }
-        }
-    }
-
-    /** Réponse à la fenêtre de validation de la console (l'authentification est faite par l'activité). */
-    fun resolveConsole(approved: Boolean) {
-        val request = _state.value.localRequest ?: return
-        _state.update { it.copy(localRequest = null) }
-        viewModelScope.launch {
-            if (approved) {
-                withContext(Dispatchers.IO) { audit("APPROVED", request.command) }
-                execute(request.command)
-            } else {
-                withContext(Dispatchers.IO) { audit("DENIED", request.command) }
-                addLine("Refusé", LineKind.ERROR)
-            }
-            loadQueue()
-        }
-    }
-
-    private suspend fun execute(command: String) {
-        when (val t = RootExecutor.translate(command)) {
-            is Translation.Local -> addLine(t.text, LineKind.OUTPUT)
-            is Translation.Unsupported -> {
-                withContext(Dispatchers.IO) { audit("UNSUPPORTED", command) }
-                addLine("Non pris en charge : ${t.reason}", LineKind.ERROR)
-            }
-            is Translation.Run -> {
-                _state.update { it.copy(consoleBusy = true) }
-                val result = withContext(Dispatchers.IO) { RootExecutor.run(t.shellCommand, _state.value.rootUid) }
-                _state.update { it.copy(consoleBusy = false) }
-                val text = result.output.trimEnd()
-                if (text.isNotEmpty()) addLine(text, if (result.exitCode == 0) LineKind.OUTPUT else LineKind.ERROR)
-                when {
-                    result.timedOut -> addLine("Délai dépassé (30 s)", LineKind.ERROR)
-                    result.exitCode != 0 -> addLine("Code de sortie ${result.exitCode}", LineKind.INFO)
+                    false -> {
+                        audit("DENIED", command)
+                        respond(id, 4, "adb-guard: refusé par l'utilisateur\n")
+                    }
+                    null -> {
+                        audit("TIMEOUT", command)
+                        respond(id, 5, "adb-guard: délai de validation expiré\n")
+                    }
                 }
             }
         }
         loadQueue()
+    }
+
+    private fun executeForBridge(id: String, command: String) {
+        when (val t = RootExecutor.translate(command)) {
+            is Translation.Local -> respond(id, 0, t.text + "\n")
+            is Translation.Unsupported -> {
+                audit("UNSUPPORTED", command)
+                respond(id, 6, "adb-guard: non pris en charge : ${t.reason}\n")
+            }
+            is Translation.Run -> {
+                val s = _state.value
+                if (s.backend != Backend.ROOT) {
+                    respond(id, 6, "adb-guard: le terminal intégré exige le mode root (Préparation > Détecter le root)\n")
+                } else {
+                    val r = RootExecutor.run(t.shellCommand, s.rootUid)
+                    respond(id, if (r.timedOut) 124 else r.exitCode, r.output + if (r.timedOut) "\n[délai dépassé]\n" else "")
+                }
+            }
+        }
+    }
+
+    private var approval: CompletableDeferred<Boolean>? = null
+
+    /** Réponse à la fenêtre de validation (l'authentification est faite par l'activité). */
+    fun resolveLocalRequest(approved: Boolean) {
+        approval?.complete(approved)
     }
 
     /** Test du root par l'application elle-même, puis réglage du mode et de l'utilisateur. */
@@ -476,6 +591,13 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
+
+    // Placé après toutes les propriétés : le pont et l'installation utilisent leur état.
+    init {
+        viewModelScope.launch(Dispatchers.IO) { bridgeLoop() }
+        // Premier démarrage, ou mise à jour qui change les fichiers : installation automatique.
+        if (GuardPrefs.provisioned(getApplication()) < Provisioner.VERSION) provision()
+    }
 
     companion object {
         const val POLICY = "policy.conf"

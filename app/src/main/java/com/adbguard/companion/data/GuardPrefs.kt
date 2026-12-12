@@ -13,6 +13,7 @@ object GuardPrefs {
     private const val KEY_TIMEOUT = "timeout"
     private const val KEY_AUTH = "require_auth"
     private const val KEY_CONSOLE = "show_console"
+    private const val KEY_PROVISIONED = "provisioned_version"
     private const val KEY_ADVANCED = "advanced"
     private const val KEY_RC_ROOT = "rc_root"
     private const val KEY_RC_UID = "rc_uid"
@@ -46,7 +47,12 @@ object GuardPrefs {
 
     fun setRequireAuth(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_AUTH, on).apply()
 
-    fun showConsole(c: Context): Boolean = prefs(c).getBoolean(KEY_CONSOLE, false)
+    fun showConsole(c: Context): Boolean = prefs(c).getBoolean(KEY_CONSOLE, true)
+
+    /** Version de l'environnement du terminal installée (0 = jamais installé). */
+    fun provisioned(c: Context): Int = prefs(c).getInt(KEY_PROVISIONED, 0)
+
+    fun setProvisioned(c: Context, version: Int) = prefs(c).edit().putInt(KEY_PROVISIONED, version).apply()
 
     fun setShowConsole(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_CONSOLE, on).apply()
 

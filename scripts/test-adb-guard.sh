@@ -172,5 +172,30 @@ printf '#!/usr/bin/env bash\necho "List of devices attached"\n' > "$WORK/adbnone
 PATH="$WORK:$PATH" ADB_GUARD_ADB="$WORK/adbnone" bash "$ST" "$S2" >/dev/null 2>&1; c=$?
 [ "$c" = 1 ] && grep -q "aucun appareil" "$S2/selftest-status.txt" && okk "auto-test : aucun appareil détecté" || kko "auto-test sans appareil ($c)"
 
+# --- Client du terminal intégré (sh) + faux moteur ---
+CL="$ROOT/app/src/main/assets/shell/adb-guard-client.sh"
+H="$WORK/home"; mkdir -p "$H/run/req" "$H/run/resp"
+SH_BIN="$(command -v dash || command -v sh)"
+engine() { # $1 = code, $2 = texte ; traite une seule demande
+  for _ in $(seq 1 100); do
+    for f in "$H"/run/req/*.req; do
+      [ -f "$f" ] || continue
+      id="$(basename "$f" .req)"; cmd="$(cat "$f")"; rm -f "$f"
+      printf '%s|%s\n' "$cmd" "$2" > "$H/run/resp/.$id.tmp"; mv "$H/run/resp/.$id.tmp" "$H/run/resp/$id.out"
+      echo "$1" > "$H/run/resp/.$id.c"; mv "$H/run/resp/.$id.c" "$H/run/resp/$id.code"; return
+    done
+    sleep 0.1
+  done
+}
+cr() { HOME="$H" ADB_GUARD_RUN="$H/run" "$SH_BIN" "$CL" "$@" > "$WORK/cout" 2>"$WORK/cerr"; echo $?; }
+engine 0 "ok" & c=$(cr shell getprop x); wait
+[ "$c" = 0 ] && grep -qx "shell getprop x|ok" "$WORK/cout" && okk "client terminal : sortie et code 0" || kko "client terminal ($c: $(cat "$WORK/cout"))"
+engine 3 "bloqué" & c=$(cr shell reboot); wait
+[ "$c" = 3 ] && okk "client terminal : code 3 propagé" || kko "client terminal code 3 ($c)"
+[ -z "$(ls -A "$H/run/resp")" ] && okk "client terminal : fichiers de réponse nettoyés" || kko "client terminal nettoyage"
+c=$(ADB_GUARD_WAIT=1 cr devices); [ "$c" = 5 ] && [ -z "$(ls -A "$H/run/req")" ] && okk "client terminal : délai sans moteur -> 5" || kko "client terminal délai ($c)"
+c=$(cr); [ "$c" = 2 ] && okk "client terminal : sans argument -> 2" || kko "client terminal usage ($c)"
+c=$(HOME="$WORK/nowhere" "$SH_BIN" "$CL" devices >/dev/null 2>&1; echo $?); [ "$c" = 2 ] && okk "client terminal : environnement absent -> 2" || kko "client terminal env ($c)"
+
 echo "Résultat : $PASS réussis, $FAIL échoués"
 [ "$FAIL" -eq 0 ]

@@ -1,6 +1,8 @@
 # ADB Guard Companion
 
-**Utilisation simple (root, sans Termux)** : installez l'application, ouvrez-la, appuyez sur « Détecter le root et configurer » et acceptez la demande de KernelSU, Magisk ou APatch. Activez ensuite la console dans Réglages pour taper des commandes (`shell getprop ro.product.model`) : chacune suit la politique et passe par votre validation (empreinte ou code) si elle est sensible. **Aucun script, aucune installation de paquet.**
+**L'application est son propre terminal (sans Termux).** Au premier démarrage, elle installe seule son environnement (dossiers, scripts, profil, politique, vérification des outils du système, test de bout en bout) ; « Réparer / réinstaller » le refait à tout moment (onglet Préparation). Appuyez ensuite sur « Détecter le root et configurer » (KernelSU, Magisk ou APatch) et ouvrez l'onglet **Terminal** : `ls`, `cat`… tournent dans le shell d'Android ; `adb-guard shell getprop ro.product.model` passe par la politique et par votre validation (empreinte ou code) si la commande est sensible.
+
+**Limites du terminal intégré** : c'est le shell d'Android (sh et outils toybox), pas un Linux complet. Pas de gestionnaire de paquets, pas de Node ni de Claude Code, et pas de programmes plein écran (vi, top, less) car il n'y a pas de pseudo-terminal. Un agent comme Claude Code exige encore Termux (mode avancé).
 
 **Mode avancé (agent dans Termux)** : Réglages > « Mode avancé » affiche le dossier partagé, l'installation dans Termux, l'appairage ADB, la validation des demandes d'un agent externe. Le reste de ce document décrit surtout ce mode.
 
@@ -35,9 +37,9 @@ Agent (Termux) ──> adb-guard <args> ──> policy.conf : ALLOW / BLOCK / CO
 | `termux-pair.sh` | `adb pair` / `adb connect` en `127.0.0.1` avec le port et le code saisis |
 | `pending/`, `responses/` | Demandes et réponses de validation |
 
-## Pourquoi pas un « Termux intégré »
+## Pourquoi pas un « vrai Termux » intégré
 
-Embarquer un vrai Termux (paquets, `pkg`, `adb`) dans l'application n'est pas réaliste : les paquets Termux sont compilés pour le chemin `/data/data/com.termux`, et Android interdit à une application récente d'exécuter des binaires téléchargés dans son stockage. À la place, l'application intègre ce dont elle a besoin : moteur de politique, exécution par `su`, console, journal, validation. L'ADB sans fil exige encore Termux (ou une future implémentation du protocole ADB dans l'application).
+Les paquets Termux sont compilés pour le chemin `/data/data/com.termux`, et Android interdit à une application récente d'exécuter des binaires placés dans son stockage (seul un script lu par `sh` passe). Le terminal intégré repose donc sur le shell du système, et sur un pont : la commande `adb-guard` du terminal dépose une demande dans `home/run/req`, le moteur Kotlin de l'application applique la politique, demande la validation, exécute par `su` et répond dans `home/run/resp`. L'ADB sans fil exige encore Termux (ou une future implémentation du protocole ADB dans l'application).
 
 ## Deux modes d'exécution
 
@@ -116,4 +118,5 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 | Mode root : sélection, guard.conf, test root, checklist | IMPLEMENTED, test root vérifié sur appareil par l'utilisateur |
 | Installation dans Termux via RUN_COMMAND | IMPLEMENTED, vérifié sur appareil par l'utilisateur |
 | Authentification, redémarrage, délai, auto-test, export (v1.0.0) | IMPLEMENTED, à vérifier sur appareil |
-| Moteur intégré (politique, su), console, configuration rapide du root, mode avancé (v1.1.0) | IMPLEMENTED, à vérifier sur appareil ; tests JUnit de la politique exécutés en CI |
+| Moteur intégré (politique, su), configuration rapide du root, mode avancé (v1.1.0) | IMPLEMENTED, à vérifier sur appareil ; tests JUnit exécutés en CI |
+| Terminal intégré : installation automatique, shell, pont adb-guard (v1.2.0) | IMPLEMENTED ; client du pont TESTED en bash/dash (6 tests) ; reste à vérifier sur appareil |

@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.adbguard.companion.EditorState
 import com.adbguard.companion.LineKind
+import com.adbguard.companion.LocalRequest
 import com.adbguard.companion.GuardViewModel
 import com.adbguard.companion.UiState
 import com.adbguard.companion.data.AuditEntry
@@ -92,7 +94,7 @@ import java.time.format.DateTimeFormatter
 
 private enum class TabId(val label: String, val icon: ImageVector) {
     PREP("Préparation", Icons.Filled.CheckCircle),
-    CONSOLE("Console", Icons.Filled.PlayArrow),
+    CONSOLE("Terminal", Icons.Filled.PlayArrow),
     VALIDATION("Validation", Icons.Filled.Notifications),
     JOURNAL("Journal", Icons.AutoMirrored.Filled.List),
     SETTINGS("Réglages", Icons.Filled.Settings),
@@ -162,7 +164,7 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
                 TabId.PREP -> PrepScreen(state, vm, actions.launch, actions.openTermux)
-                TabId.CONSOLE -> ConsoleScreen(state, vm, actions)
+                TabId.CONSOLE -> TerminalScreen(state, vm)
                 TabId.VALIDATION -> ValidationScreen(state, vm, actions)
                 TabId.JOURNAL -> JournalScreen(state, vm, actions.shareText)
                 TabId.SETTINGS -> SettingsScreen(state, vm, actions)
@@ -170,6 +172,7 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
         }
     }
     state.editor?.let { EditorDialog(it, vm) }
+    state.localRequest?.let { LocalRequestDialog(it, vm, actions) }
 }
 
 @Composable
@@ -300,6 +303,7 @@ private fun CheckRow(item: CheckItem) {
 private fun PrepScreen(state: UiState, vm: GuardViewModel, onLaunch: (Intent) -> Unit, onOpenTermux: () -> Unit) {
     var port by rememberSaveable { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { EnvironmentCard(state, vm) }
         item { SetupCard(state, vm) }
         if (state.advanced) item { FirstStepsCard(state.backend == Backend.ROOT, onLaunch, onOpenTermux) }
         item {
@@ -360,7 +364,7 @@ private fun SetupCard(state: UiState, vm: GuardViewModel) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Configuration rapide (root)", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Rien à installer : l'application utilise directement le root (KernelSU, Magisk ou APatch). " +
+                "Pour exécuter des commandes en tant que root (KernelSU, Magisk ou APatch). " +
                     "Appuyez, puis acceptez la demande du gestionnaire root.",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -390,33 +394,45 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange:
 }
 
 @Composable
-private fun ConsoleScreen(state: UiState, vm: GuardViewModel, actions: GuardActions) {
+private fun TerminalScreen(state: UiState, vm: GuardViewModel) {
     var input by rememberSaveable { mutableStateOf("") }
+    val history = remember { mutableStateListOf<String>() }
+    var historyIndex by remember { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
-    LaunchedEffect(state.consoleLines.size) {
-        if (state.consoleLines.isNotEmpty()) listState.animateScrollToItem(state.consoleLines.size - 1)
+    val hasPartial = state.terminalPartial.isNotEmpty()
+
+    LaunchedEffect(state.provisioned) { vm.ensureShell() }
+    LaunchedEffect(state.consoleLines.size, state.terminalPartial) {
+        val last = state.consoleLines.size + (if (hasPartial) 1 else 0) - 1
+        if (last >= 0) listState.scrollToItem(last)
     }
-    val send = { vm.runConsole(input); input = "" }
+    val send = {
+        val line = input
+        if (line.isNotBlank()) {
+            history.add(line)
+            historyIndex = -1
+            vm.sendToShell(line)
+        }
+        input = ""
+    }
 
     Column(Modifier.fillMaxSize()) {
+        if (!state.provisioned) {
+            Text(
+                if (state.provisioning) "Installation de l'environnement en cours…"
+                else "Environnement non installé : onglet Préparation > Réparer / réinstaller.",
+                modifier = Modifier.padding(12.dp),
+            )
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (state.consoleLines.isEmpty()) {
-                item {
-                    Text(
-                        "Tapez une commande, par exemple : shell getprop ro.product.model\n" +
-                            "Chaque commande suit la politique : autorisée, bloquée ou soumise à validation.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
             items(state.consoleLines) { line ->
                 Text(
-                    if (line.kind == LineKind.INPUT) "> ${line.text}" else line.text,
+                    if (line.kind == LineKind.INPUT) "$ ${line.text}" else line.text,
                     fontFamily = Mono,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (line.kind == LineKind.INPUT) FontWeight.Bold else FontWeight.Normal,
@@ -427,32 +443,93 @@ private fun ConsoleScreen(state: UiState, vm: GuardViewModel, actions: GuardActi
                     },
                 )
             }
+            if (hasPartial) item { Text(state.terminalPartial, fontFamily = Mono, style = MaterialTheme.typography.bodySmall) }
         }
-        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = {
+                if (history.isNotEmpty()) {
+                    historyIndex = if (historyIndex < 0) history.size - 1 else maxOf(0, historyIndex - 1)
+                    input = history[historyIndex]
+                }
+            }) { Text("↑") }
+            TextButton(onClick = {
+                if (history.isNotEmpty() && historyIndex >= 0) {
+                    historyIndex++
+                    if (historyIndex >= history.size) { historyIndex = -1; input = "" } else input = history[historyIndex]
+                }
+            }) { Text("↓") }
+            TextButton(onClick = { vm.restartShell() }) { Text("Redémarrer") }
+            TextButton(onClick = { vm.clearConsole() }) { Text("Effacer") }
+        }
+        Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                label = { Text(if (state.consoleBusy) "Exécution…" else "Commande") },
+                label = { Text("Commande") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { send() }),
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            Button(onClick = { send() }, enabled = input.isNotBlank() && !state.consoleBusy) { Text("Envoyer") }
+            Button(onClick = { send() }, enabled = input.isNotBlank() && state.provisioned) { Text("Envoyer") }
         }
-        TextButton(onClick = { vm.clearConsole() }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("Effacer l'écran") }
     }
+}
 
-    state.localRequest?.let { req ->
+/** Validation d'une commande venue du terminal (ou de n'importe quel onglet). */
+@Composable
+private fun LocalRequestDialog(req: LocalRequest, vm: GuardViewModel, actions: GuardActions) {
+    AlertDialog(
+        onDismissRequest = { vm.resolveLocalRequest(false) },
+        title = { Text(if (req.action == PolicyAction.CONFIRM_UI) "Action sur l'interface" else "Commande sensible") },
+        text = { Text("adb ${req.command}", fontFamily = Mono) },
+        confirmButton = {
+            TextButton(onClick = { actions.authenticate { vm.resolveLocalRequest(true) } }) { Text("Approuver") }
+        },
+        dismissButton = { TextButton(onClick = { vm.resolveLocalRequest(false) }) { Text("Refuser") } },
+    )
+}
+
+@Composable
+private fun EnvironmentCard(state: UiState, vm: GuardViewModel) {
+    var confirmReset by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Environnement du terminal", style = MaterialTheme.typography.titleMedium)
+            Text(
+                when {
+                    state.provisioning -> "Installation en cours…"
+                    state.provisioned -> "Installé et vérifié. S'installe seul au premier démarrage et après une mise à jour."
+                    else -> "Non installé ou incomplet."
+                },
+                color = if (state.provisioned) OkColor else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            state.provisionSteps.forEach { step ->
+                Text(
+                    "${if (step.ok) "✓" else "✗"} ${step.name} : ${step.detail}",
+                    color = if (step.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.provision(false) }, enabled = !state.provisioning, modifier = Modifier.weight(1f)) {
+                    Text("Réparer / réinstaller")
+                }
+                OutlinedButton(onClick = { confirmReset = true }, enabled = !state.provisioning, modifier = Modifier.weight(1f)) {
+                    Text("Réinitialiser")
+                }
+            }
+        }
+    }
+    if (confirmReset) {
         AlertDialog(
-            onDismissRequest = { vm.resolveConsole(false) },
-            title = { Text(if (req.action == PolicyAction.CONFIRM_UI) "Action sur l'interface" else "Commande sensible") },
-            text = { Text("adb ${req.command}", fontFamily = Mono) },
-            confirmButton = {
-                TextButton(onClick = { actions.authenticate { vm.resolveConsole(true) } }) { Text("Approuver") }
-            },
-            dismissButton = { TextButton(onClick = { vm.resolveConsole(false) }) { Text("Refuser") } },
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Réinitialiser l'environnement ?") },
+            text = { Text("La politique et la mémoire de l'agent reviennent aux versions par défaut. Vos autres fichiers sont conservés.") },
+            confirmButton = { TextButton(onClick = { vm.provision(true); confirmReset = false }) { Text("Réinitialiser") } },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Annuler") } },
         )
     }
 }
@@ -474,7 +551,7 @@ private fun AboutCard() {
             )
             Text("Ordre d'installation", fontWeight = FontWeight.SemiBold)
             Text(
-                "Avec le root : « Détecter le root et configurer », puis l'onglet Console (à activer dans Réglages).\n" +
+                "L'environnement s'installe seul au premier démarrage. Avec le root : « Détecter le root et configurer », puis l'onglet Terminal : adb-guard shell …\n" +
                     "Avec un agent dans Termux : activer le Mode avancé dans Réglages et suivre les étapes 1 à 5.",
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -556,7 +633,7 @@ private fun SettingsScreen(state: UiState, vm: GuardViewModel, actions: GuardAct
         }
 
         SectionTitle("Options")
-        SwitchRow("Console intégrée", "Ajoute un onglet pour taper des commandes (mode root)",
+        SwitchRow("Terminal intégré", "Affiche l'onglet Terminal (shell Android + commande adb-guard)",
             state.showConsole) { vm.setShowConsole(it) }
         SwitchRow("Mode avancé : agent dans Termux",
             "Dossier partagé, installation dans Termux, appairage ADB, validation des demandes d'un agent externe",

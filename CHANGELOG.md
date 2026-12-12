@@ -1,5 +1,11 @@
 # Journal des versions
 
+## 1.2.0
+- Terminal intégré : shell persistant (sh du système) dans l'application, historique, redémarrage.
+- Installation automatique de l'environnement au premier démarrage et après mise à jour ; « Réparer / réinstaller » et « Réinitialiser » dans Préparation.
+- Commande `adb-guard` dans le terminal : pont vers le moteur (politique, validation avec authentification, exécution par su).
+- Test de bout en bout pendant l'installation (liaison terminal ↔ moteur).
+
 ## 1.1.0
 - Mode simple sans Termux : « Détecter le root et configurer » (test du root par l'application elle-même).
 - Moteur intégré : politique (même logique qu'adb-guard.sh) et exécution par su.
