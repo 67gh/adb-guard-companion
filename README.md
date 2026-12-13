@@ -2,6 +2,8 @@
 
 **L'application est son propre terminal (sans Termux).** Au premier démarrage, elle installe seule son environnement (dossiers, scripts, profil, politique, vérification des outils du système, test de bout en bout) ; « Réparer / réinstaller » le refait à tout moment (onglet Préparation). Appuyez ensuite sur « Détecter le root et configurer » (KernelSU, Magisk ou APatch) et ouvrez l'onglet **Terminal** : `ls`, `cat`… tournent dans le shell d'Android ; `adb-guard shell getprop ro.product.model` passe par la politique et par votre validation (empreinte ou code) si la commande est sensible.
 
+**Assistant IA intégré** : l'onglet Assistant dialogue avec Claude (clé API Anthropic à vous, facturée à l'usage, chiffrée par le Keystore). Vous décrivez une tâche ; l'assistant lit l'écran (`read_screen`), agit (`adb_guard`) et attend (`wait`). Ses commandes suivent **exactement le même circuit que le terminal** : politique, blocage, validation humaine avec empreinte ou code, journal. Il ne peut ni contourner un refus ni approuver à votre place. Le contenu lu à l'écran et les sorties de commandes sont envoyés à l'API : un consentement est demandé avant d'enregistrer la clé.
+
 **Limites du terminal intégré** : c'est le shell d'Android (sh et outils toybox), pas un Linux complet. Pas de gestionnaire de paquets, pas de Node ni de Claude Code, et pas de programmes plein écran (vi, top, less) car il n'y a pas de pseudo-terminal. Un agent comme Claude Code exige encore Termux (mode avancé).
 
 **Mode avancé (agent dans Termux)** : Réglages > « Mode avancé » affiche le dossier partagé, l'installation dans Termux, l'appairage ADB, la validation des demandes d'un agent externe. Le reste de ce document décrit surtout ce mode.
@@ -119,4 +121,5 @@ Tests du script seuls (Linux, bash) : `bash scripts/test-adb-guard.sh`.
 | Installation dans Termux via RUN_COMMAND | IMPLEMENTED, vérifié sur appareil par l'utilisateur |
 | Authentification, redémarrage, délai, auto-test, export (v1.0.0) | IMPLEMENTED, à vérifier sur appareil |
 | Moteur intégré (politique, su), configuration rapide du root, mode avancé (v1.1.0) | IMPLEMENTED, à vérifier sur appareil ; tests JUnit exécutés en CI |
+| Assistant IA : boucle d'outils, client API, lecture d'écran, clé chiffrée (v1.3.0) | IMPLEMENTED ; boucle et client TESTED en JUnit (CI) avec faux modèle ; jamais essayé avec la vraie API ni sur appareil |
 | Terminal intégré : installation automatique, shell, pont adb-guard (v1.2.0) | IMPLEMENTED ; client du pont TESTED en bash/dash (6 tests) ; reste à vérifier sur appareil |

@@ -1,5 +1,11 @@
 # Journal des versions
 
+## 1.3.0
+- Assistant IA intégré (API Anthropic) : outils adb_guard, read_screen, wait ; mêmes règles que le terminal.
+- Clé API chiffrée par le Keystore ; consentement avant l'envoi de données ; choix du modèle ; arrêt à tout moment.
+- Chemin unique des commandes (terminal et assistant) : politique, validation, journal, exécution.
+- Onglets renommés : Accueil, Assistant, Terminal, Demandes, Journal, Réglages.
+
 ## 1.2.1
 - Le PATH du terminal conserve le PATH d'origine après les chemins Android (corrige la vérification des outils hors Android, découverte par les tests en CI).
 

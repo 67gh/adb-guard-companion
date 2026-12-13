@@ -12,8 +12,8 @@ android {
         applicationId = "com.adbguard.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.2.1"
+        versionCode = 14
+        versionName = "1.3.0"
     }
 
     buildTypes {
@@ -50,4 +50,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     testImplementation("junit:junit:4.13.2")
+    // Implémentation réelle de org.json pour les tests JVM (android.jar n'en fournit que des coquilles).
+    testImplementation("org.json:json:20240303")
 }

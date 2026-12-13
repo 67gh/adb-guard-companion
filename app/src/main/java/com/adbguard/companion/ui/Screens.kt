@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -72,12 +73,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.adbguard.companion.AgentRole
 import com.adbguard.companion.EditorState
 import com.adbguard.companion.LineKind
 import com.adbguard.companion.LocalRequest
 import com.adbguard.companion.GuardViewModel
 import com.adbguard.companion.UiState
+import com.adbguard.companion.data.AnthropicClient
 import com.adbguard.companion.data.AuditEntry
 import com.adbguard.companion.data.AuditStatus
 import com.adbguard.companion.data.Backend
@@ -93,9 +97,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private enum class TabId(val label: String, val icon: ImageVector) {
-    PREP("Préparation", Icons.Filled.CheckCircle),
+    PREP("Accueil", Icons.Filled.CheckCircle),
+    ASSISTANT("Assistant", Icons.Filled.Face),
     CONSOLE("Terminal", Icons.Filled.PlayArrow),
-    VALIDATION("Validation", Icons.Filled.Notifications),
+    VALIDATION("Demandes", Icons.Filled.Notifications),
     JOURNAL("Journal", Icons.AutoMirrored.Filled.List),
     SETTINGS("Réglages", Icons.Filled.Settings),
 }
@@ -164,6 +169,7 @@ fun GuardApp(vm: GuardViewModel, actions: GuardActions) {
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
                 TabId.PREP -> PrepScreen(state, vm, actions.launch, actions.openTermux)
+                TabId.ASSISTANT -> AssistantScreen(state, vm)
                 TabId.CONSOLE -> TerminalScreen(state, vm)
                 TabId.VALIDATION -> ValidationScreen(state, vm, actions)
                 TabId.JOURNAL -> JournalScreen(state, vm, actions.shareText)
@@ -535,6 +541,128 @@ private fun EnvironmentCard(state: UiState, vm: GuardViewModel) {
 }
 
 @Composable
+private fun AssistantSetup(state: UiState, vm: GuardViewModel) {
+    var key by remember { mutableStateOf("") }
+    var consent by rememberSaveable { mutableStateOf(state.agentConsent) }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Assistant IA intégré", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Décrivez une tâche en français ; l'assistant (Claude) lit l'écran et agit sur le téléphone. " +
+                "Chaque commande suit votre politique : les actions sensibles attendent votre validation.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text("Il faut une clé API Anthropic (facturation à l'usage, à votre compte). Elle est chiffrée par le " +
+            "Keystore d'Android et n'est jamais affichée ni journalisée.", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = key,
+            onValueChange = { key = it.filter { c -> !c.isWhitespace() } },
+            label = { Text("Clé API") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = consent, onCheckedChange = { consent = it })
+            Text(
+                "J'accepte que les messages, les sorties de commandes et le contenu lu à l'écran (qui peut contenir " +
+                    "des données personnelles) soient envoyés à l'API d'Anthropic.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Button(onClick = { vm.saveApiKey(key, consent); key = "" }, enabled = key.isNotBlank() && consent,
+            modifier = Modifier.fillMaxWidth()) { Text("Enregistrer la clé") }
+    }
+}
+
+@Composable
+private fun AssistantScreen(state: UiState, vm: GuardViewModel) {
+    if (!state.apiKeySet) return AssistantSetup(state, vm)
+    var input by rememberSaveable { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.agentMessages.size) {
+        if (state.agentMessages.isNotEmpty()) listState.scrollToItem(state.agentMessages.size - 1)
+    }
+    val send = { vm.askAgent(input); input = "" }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Modèle", style = MaterialTheme.typography.labelMedium)
+            Spacer(Modifier.width(8.dp))
+            AnthropicClient.MODELS.forEach { (id, label) ->
+                FilterChip(
+                    selected = state.agentModel == id,
+                    onClick = { vm.setAgentModel(id) },
+                    label = { Text(label.substringBefore(' ')) },
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { menu = true }) { Text("⋮") }
+        }
+        if (!state.apiKeySet || state.backend != Backend.ROOT) {
+            Text("Mode root requis pour agir sur le téléphone (Accueil > Détecter le root).",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 12.dp))
+        } else if (state.backend == Backend.ROOT && state.agentMessages.isEmpty()) {
+            Text("Exemples : « Ouvre les réglages Wi-Fi et dis-moi à quel réseau je suis connecté », " +
+                "« Règle la luminosité au minimum ».", style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(12.dp))
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(state.agentMessages) { m ->
+                when (m.role) {
+                    AgentRole.USER -> Text("Vous : ${m.text}", fontWeight = FontWeight.SemiBold)
+                    AgentRole.ASSISTANT -> Text(m.text)
+                    AgentRole.TOOL -> Text("▸ ${m.text}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                    AgentRole.OUTPUT -> Text(m.text, fontFamily = Mono, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.outline)
+                    AgentRole.ERROR -> Text(m.text, fontFamily = Mono, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (state.agentBusy) item { Text("…", style = MaterialTheme.typography.titleMedium) }
+        }
+        Row(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text("Votre demande") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send() }),
+                maxLines = 3,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            if (state.agentBusy) {
+                OutlinedButton(onClick = { vm.stopAgent() }) { Text("Stop") }
+            } else {
+                Button(onClick = { send() }, enabled = input.isNotBlank()) { Text("Envoyer") }
+            }
+        }
+    }
+    if (menu) {
+        AlertDialog(
+            onDismissRequest = { menu = false },
+            title = { Text("Assistant") },
+            text = { Text("Nouvelle conversation efface l'historique. Retirer la clé la supprime de l'appareil.") },
+            confirmButton = { TextButton(onClick = { vm.resetAgent(); menu = false }) { Text("Nouvelle conversation") } },
+            dismissButton = { TextButton(onClick = { vm.clearApiKey(); menu = false }) { Text("Retirer la clé") } },
+        )
+    }
+}
+
+@Composable
 private fun AboutCard() {
     val context = LocalContext.current
     val version = remember {
@@ -545,7 +673,7 @@ private fun AboutCard() {
             Text("À propos", style = MaterialTheme.typography.titleMedium)
             Text("ADB Guard Companion $version", fontWeight = FontWeight.SemiBold)
             Text(
-                "Console et validation humaine pour piloter l'appareil par su (mode root), ou tableau de bord " +
+                "Assistant IA, terminal et validation humaine pour piloter l'appareil par su (mode root), ou tableau de bord " +
                     "d'un agent local dans Termux (ADB sans fil en 127.0.0.1 ou su).",
                 style = MaterialTheme.typography.bodySmall,
             )

@@ -14,6 +14,8 @@ object GuardPrefs {
     private const val KEY_AUTH = "require_auth"
     private const val KEY_CONSOLE = "show_console"
     private const val KEY_PROVISIONED = "provisioned_version"
+    private const val KEY_MODEL = "agent_model"
+    private const val KEY_CONSENT = "agent_consent"
     private const val KEY_ADVANCED = "advanced"
     private const val KEY_RC_ROOT = "rc_root"
     private const val KEY_RC_UID = "rc_uid"
@@ -46,6 +48,15 @@ object GuardPrefs {
     fun requireAuth(c: Context): Boolean = prefs(c).getBoolean(KEY_AUTH, true)
 
     fun setRequireAuth(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_AUTH, on).apply()
+
+    fun agentModel(c: Context): String = prefs(c).getString(KEY_MODEL, AnthropicClient.DEFAULT_MODEL) ?: AnthropicClient.DEFAULT_MODEL
+
+    fun setAgentModel(c: Context, model: String) = prefs(c).edit().putString(KEY_MODEL, model).apply()
+
+    /** Accord de l'utilisateur pour l'envoi des sorties de commandes et du contenu d'écran à l'API. */
+    fun agentConsent(c: Context): Boolean = prefs(c).getBoolean(KEY_CONSENT, false)
+
+    fun setAgentConsent(c: Context, on: Boolean) = prefs(c).edit().putBoolean(KEY_CONSENT, on).apply()
 
     fun showConsole(c: Context): Boolean = prefs(c).getBoolean(KEY_CONSOLE, true)
 

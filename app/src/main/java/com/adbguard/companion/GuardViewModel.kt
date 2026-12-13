@@ -5,6 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.adbguard.companion.data.AgentEvent
+import com.adbguard.companion.data.AgentLoop
+import com.adbguard.companion.data.AgentTools
+import com.adbguard.companion.data.AnthropicClient
 import com.adbguard.companion.data.AuditEntry
 import com.adbguard.companion.data.Backend
 import com.adbguard.companion.data.CheckItem
@@ -23,7 +27,10 @@ import com.adbguard.companion.data.GuardPrefs
 import com.adbguard.companion.data.PendingRequest
 import com.adbguard.companion.data.PolicyIssue
 import com.adbguard.companion.data.RootCheck
+import com.adbguard.companion.data.ScreenParser
 import com.adbguard.companion.data.ScriptStatus
+import com.adbguard.companion.data.SecretStore
+import com.adbguard.companion.data.ToolResult
 import com.adbguard.companion.service.GuardNotifications
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +43,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -51,6 +61,10 @@ data class EditorState(
     val text: String,
     val issues: List<PolicyIssue> = emptyList(),
 )
+
+enum class AgentRole { USER, ASSISTANT, TOOL, OUTPUT, ERROR }
+
+data class AgentMessage(val role: AgentRole, val text: String)
 
 enum class LineKind { INPUT, OUTPUT, ERROR, INFO }
 
@@ -84,6 +98,11 @@ data class UiState(
     val consoleBusy: Boolean = false,
     val localRequest: LocalRequest? = null,
     val terminalPartial: String = "",
+    val agentMessages: List<AgentMessage> = emptyList(),
+    val agentBusy: Boolean = false,
+    val apiKeySet: Boolean = false,
+    val agentModel: String = AnthropicClient.DEFAULT_MODEL,
+    val agentConsent: Boolean = false,
     val provisioning: Boolean = false,
     val provisioned: Boolean = false,
     val provisionSteps: List<ProvisionStep> = emptyList(),
@@ -113,6 +132,9 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
             advanced = GuardPrefs.advanced(app),
             rootCheck = GuardPrefs.rootCheck(app),
             provisioned = GuardPrefs.provisioned(app) >= Provisioner.VERSION,
+            apiKeySet = SecretStore.has(app),
+            agentModel = GuardPrefs.agentModel(app),
+            agentConsent = GuardPrefs.agentConsent(app),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -481,66 +503,184 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Résultat d'une commande passée par la politique : code de sortie style adb-guard et texte. */
+    data class GuardedResult(val code: Int, val output: String)
+
     private suspend fun handleBridgeRequest(id: String, raw: String) {
         val command = GuardPolicy.normalize(raw)
-        if (command.isEmpty()) return respond(id, 2, "adb-guard: commande vide\n")
+        val result = if (command.isEmpty()) GuardedResult(2, "adb-guard: commande vide\n") else runGuarded(command)
+        respond(id, result.code, result.output)
+    }
+
+    private val approvalMutex = Mutex()
+
+    /**
+     * Chemin unique des commandes (terminal et assistant) : politique, validation humaine, journal, exécution.
+     * Codes : 0 ok, 2 invalide, 3 bloqué, 4 refusé, 5 délai expiré, 6 non pris en charge.
+     */
+    private suspend fun runGuarded(command: String): GuardedResult {
         val action = GuardPolicy.classify(policyText(), command)
-        when (action) {
+        return when (action) {
             PolicyAction.BLOCK -> {
                 audit("BLOCKED", command)
-                respond(id, 3, "adb-guard: BLOQUÉ par la politique : adb $command\n")
+                GuardedResult(3, "adb-guard: BLOQUÉ par la politique : adb $command\n")
             }
             PolicyAction.ALLOW -> {
                 audit("ALLOWED", command)
-                executeForBridge(id, command)
+                executeGuarded(command)
             }
-            PolicyAction.CONFIRM, PolicyAction.CONFIRM_UI -> {
+            PolicyAction.CONFIRM, PolicyAction.CONFIRM_UI -> approvalMutex.withLock {
                 audit(if (action == PolicyAction.CONFIRM_UI) "CONFIRM_UI" else "REQUIRE_CONFIRM", command)
                 val decision = CompletableDeferred<Boolean>()
                 approval = decision
-                _state.update { it.copy(localRequest = LocalRequest(id, command, action)) }
-                val answer = withTimeoutOrNull(_state.value.timeoutSeconds * 1_000L) { decision.await() }
-                approval = null
-                _state.update { it.copy(localRequest = null) }
+                _state.update { it.copy(localRequest = LocalRequest("g-${System.nanoTime()}", command, action)) }
+                val answer = try {
+                    withTimeoutOrNull(_state.value.timeoutSeconds * 1_000L) { decision.await() }
+                } finally {
+                    approval = null
+                    _state.update { it.copy(localRequest = null) }
+                }
                 when (answer) {
                     true -> {
                         audit("APPROVED", command)
-                        executeForBridge(id, command)
+                        executeGuarded(command)
                     }
                     false -> {
                         audit("DENIED", command)
-                        respond(id, 4, "adb-guard: refusé par l'utilisateur\n")
+                        GuardedResult(4, "adb-guard: refusé par l'utilisateur\n")
                     }
                     null -> {
                         audit("TIMEOUT", command)
-                        respond(id, 5, "adb-guard: délai de validation expiré\n")
+                        GuardedResult(5, "adb-guard: délai de validation expiré\n")
                     }
                 }
             }
-        }
-        loadQueue()
+        }.also { loadQueue() }
     }
 
-    private fun executeForBridge(id: String, command: String) {
+    private suspend fun executeGuarded(command: String): GuardedResult = withContext(Dispatchers.IO) {
         when (val t = RootExecutor.translate(command)) {
-            is Translation.Local -> respond(id, 0, t.text + "\n")
+            is Translation.Local -> GuardedResult(0, t.text + "\n")
             is Translation.Unsupported -> {
                 audit("UNSUPPORTED", command)
-                respond(id, 6, "adb-guard: non pris en charge : ${t.reason}\n")
+                GuardedResult(6, "adb-guard: non pris en charge : ${t.reason}\n")
             }
             is Translation.Run -> {
                 val s = _state.value
                 if (s.backend != Backend.ROOT) {
-                    respond(id, 6, "adb-guard: le terminal intégré exige le mode root (Préparation > Détecter le root)\n")
+                    GuardedResult(6, "adb-guard: le terminal intégré exige le mode root (Accueil > Détecter le root)\n")
                 } else {
                     val r = RootExecutor.run(t.shellCommand, s.rootUid)
-                    respond(id, if (r.timedOut) 124 else r.exitCode, r.output + if (r.timedOut) "\n[délai dépassé]\n" else "")
+                    GuardedResult(if (r.timedOut) 124 else r.exitCode, r.output + if (r.timedOut) "\n[délai dépassé]\n" else "")
                 }
             }
         }
     }
 
     private var approval: CompletableDeferred<Boolean>? = null
+
+    // ---------- Assistant IA intégré ----------
+
+    private val agentHistory = mutableListOf<JSONObject>()
+    private var agentJob: Job? = null
+
+    private val agentTools = object : AgentTools {
+        // Hors du fil principal : la politique et le journal lisent et écrivent des fichiers.
+        override suspend fun run(name: String, input: JSONObject): ToolResult = withContext(Dispatchers.IO) {
+          when (name) {
+            "adb_guard" -> {
+                val command = GuardPolicy.normalize(input.optString("command"))
+                if (command.isEmpty()) ToolResult("commande vide", true) else toToolResult(runGuarded(command))
+            }
+            "read_screen" -> readScreen()
+            "wait" -> {
+                val seconds = input.optDouble("seconds", 1.0).coerceIn(0.2, 10.0)
+                delay((seconds * 1000).toLong())
+                ToolResult("attendu $seconds s", false)
+            }
+            else -> ToolResult("outil inconnu : $name", true)
+          }
+        }
+    }
+
+    private fun toToolResult(r: GuardedResult): ToolResult {
+        val text = r.output.trim().ifEmpty { "(aucune sortie)" }
+        return if (r.code == 0) ToolResult(text, false) else ToolResult("code ${r.code}\n$text", true)
+    }
+
+    /** Lecture de l'écran : la commande d'extraction passe par la politique, la lecture du fichier est interne. */
+    private suspend fun readScreen(): ToolResult {
+        val dump = runGuarded("shell uiautomator dump $DUMP_PATH")
+        if (dump.code != 0) return toToolResult(dump)
+        val xml = withContext(Dispatchers.IO) { RootExecutor.run("cat $DUMP_PATH", _state.value.rootUid) }
+        if (xml.exitCode != 0) return ToolResult("lecture de l'écran impossible : ${xml.output.take(200)}", true)
+        return ToolResult(ScreenParser.parse(xml.output), false)
+    }
+
+    private fun addAgentMessage(role: AgentRole, text: String) =
+        _state.update { it.copy(agentMessages = (it.agentMessages + AgentMessage(role, text)).takeLast(200)) }
+
+    fun saveApiKey(key: String, consent: Boolean) {
+        val app = getApplication<Application>()
+        val clean = key.trim()
+        if (!consent) return showMessage("Acceptez l'envoi des données à l'API pour continuer")
+        if (clean.length < 20 || clean.any { it.isWhitespace() }) return showMessage("Clé API invalide")
+        val saved = runCatching { SecretStore.save(app, clean) }
+        if (saved.isFailure) return showMessage("Enregistrement chiffré impossible : ${saved.exceptionOrNull()?.message}")
+        GuardPrefs.setAgentConsent(app, true)
+        _state.update { it.copy(apiKeySet = true, agentConsent = true) }
+    }
+
+    fun clearApiKey() {
+        stopAgent()
+        SecretStore.clear(getApplication())
+        agentHistory.clear()
+        _state.update { it.copy(apiKeySet = false, agentMessages = emptyList()) }
+    }
+
+    fun setAgentModel(model: String) {
+        GuardPrefs.setAgentModel(getApplication(), model)
+        _state.update { it.copy(agentModel = model) }
+    }
+
+    fun resetAgent() {
+        stopAgent()
+        agentHistory.clear()
+        _state.update { it.copy(agentMessages = emptyList()) }
+    }
+
+    fun stopAgent() {
+        agentJob?.cancel()
+        agentJob = null
+        approval?.complete(false)
+        _state.update { it.copy(agentBusy = false) }
+    }
+
+    fun askAgent(text: String) {
+        val app = getApplication<Application>()
+        val request = text.trim()
+        if (request.isEmpty() || _state.value.agentBusy) return
+        val key = SecretStore.load(app) ?: return showMessage("Clé API absente : saisissez-la à nouveau")
+        addAgentMessage(AgentRole.USER, request)
+        _state.update { it.copy(agentBusy = true) }
+        val loop = AgentLoop(AnthropicClient(key, _state.value.agentModel), agentTools)
+        agentJob = viewModelScope.launch {
+            try {
+                loop.run(agentHistory, request) { event ->
+                    when (event) {
+                        is AgentEvent.Say -> addAgentMessage(AgentRole.ASSISTANT, event.text)
+                        is AgentEvent.Tool -> addAgentMessage(AgentRole.TOOL, event.summary)
+                        is AgentEvent.ToolOutput ->
+                            addAgentMessage(if (event.isError) AgentRole.ERROR else AgentRole.OUTPUT, event.text.take(600))
+                        is AgentEvent.Failure -> addAgentMessage(AgentRole.ERROR, event.message)
+                        AgentEvent.Finished -> Unit
+                    }
+                }
+            } finally {
+                _state.update { it.copy(agentBusy = false) }
+            }
+        }
+    }
 
     /** Réponse à la fenêtre de validation (l'authentification est faite par l'activité). */
     fun resolveLocalRequest(approved: Boolean) {
@@ -602,6 +742,7 @@ class GuardViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val POLICY = "policy.conf"
         const val MEMORY = "AGENT_MEMORY.md"
+        private const val DUMP_PATH = "/sdcard/adbguard_dump.xml"
         private const val POLL_MS = 2_000L
         private const val MAX_AUDIT = 300
         private const val MAX_CONSOLE_LINES = 300
