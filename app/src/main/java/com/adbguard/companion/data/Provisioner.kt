@@ -24,7 +24,12 @@ class Provisioner(
         "HOME" to home.absolutePath,
         "TMPDIR" to File(home, "tmp").absolutePath,
         "ADB_GUARD_RUN" to File(home, "run").absolutePath,
-        "PATH" to "${File(home, "bin").absolutePath}:/system/bin:/system/xbin:/vendor/bin:/product/bin",
+        // Chemins Android d'abord, puis le PATH d'origine (apex, odm…) : rien n'est retiré.
+        "PATH" to listOfNotNull(
+            File(home, "bin").absolutePath,
+            "/system/bin:/system/xbin:/vendor/bin:/product/bin",
+            System.getenv("PATH"),
+        ).joinToString(":"),
         "TERM" to "dumb",
         "LANG" to "C.UTF-8",
     )

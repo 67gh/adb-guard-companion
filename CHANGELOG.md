@@ -1,5 +1,8 @@
 # Journal des versions
 
+## 1.2.1
+- Le PATH du terminal conserve le PATH d'origine après les chemins Android (corrige la vérification des outils hors Android, découverte par les tests en CI).
+
 ## 1.2.0
 - Terminal intégré : shell persistant (sh du système) dans l'application, historique, redémarrage.
 - Installation automatique de l'environnement au premier démarrage et après mise à jour ; « Réparer / réinstaller » et « Réinitialiser » dans Préparation.
